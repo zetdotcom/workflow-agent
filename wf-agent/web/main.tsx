@@ -7,6 +7,7 @@ import { api, ChatDock } from "./chat";
 import type { CardAction } from "../server/chat-model";
 import { RichText } from "./rich-text";
 import { TicketComments } from "./ticket-comments";
+import { PlanExplanation } from "./plan-explanation";
 import "./style.css";
 
 const archivePath = "#/archive";
@@ -254,6 +255,10 @@ function App() {
           {ticket.stage === "To Do" && !ticket.planNeedsUpdate && ["Plan", "Plan brief"].every(label => ticket.documents.some(doc => doc.label === label)) &&
             <button className="ticket-action" type="button" disabled={actionPending}
               onClick={() => runAction("plan-review", change.id, ticket.id)}>Review plan</button>}
+          {ticket.documents.some(doc => doc.label === "Plan") && <PlanExplanation change={change.id} ticket={ticket.id}
+            revision={chatRevision + "/" + ticket.documents.find(doc => doc.label === "Plan")?.revision + "/" + ticket.documents.find(doc => doc.label === "Plan brief")?.markdown}
+            eligible={ticket.stage === "To Do" && !ticket.planNeedsUpdate && ticket.documents.some(doc => doc.label === "Plan brief")}
+            pending={actionPending} generate={() => runAction("explain-plan", change.id, ticket.id)} />}
         </div>
         {ticket.stage === "To Do" && ticket.planNeedsUpdate && <p role="status">The plan needs to be updated for the confirmed specification.</p>}
         {ticket.documents.map(doc => <TicketDocument key={doc.label} document={doc} change={change.id} ticket={ticket.id} />)}

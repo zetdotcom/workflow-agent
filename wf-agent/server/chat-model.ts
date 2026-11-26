@@ -6,7 +6,8 @@ export interface BoardSelection {
 export const cardActions = {
   plan: { title: "Generate plan", reason: "Generate the implementation plan and plan brief." },
   specify: { title: "Generate spec", reason: "Confirm the displayed behavior specification." },
-  "plan-review": { title: "Review plan", reason: "Review the plan and brief. The review can update both documents." }
+  "plan-review": { title: "Review plan", reason: "Review the plan and brief. The review can update both documents." },
+  "explain-plan": { title: "Explain plan", reason: "Generate an offline explanation of the current plan." }
 } as const;
 
 export type CardAction = keyof typeof cardActions;

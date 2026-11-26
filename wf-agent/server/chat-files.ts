@@ -164,8 +164,9 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
   } else if (command !== "status") {
     if (command !== "plan-review" && stage !== "Draft" && stage !== "To Do") throw new ChatError(422, "Choose a Draft or To Do ticket for this action.");
     if (command === "plan" && stage === "To Do" && !ticket?.planNeedsUpdate) throw new ChatError(422, "This To Do ticket does not need a plan update.");
-    if (command === "plan-review" && stage !== "To Do") throw new ChatError(422, "Review plan requires a To Do ticket.");
+    if ((command === "plan-review" || command === "explain-plan") && stage !== "To Do") throw new ChatError(422, "This action requires a To Do ticket.");
     if (command === "plan-review" && ticket?.planNeedsUpdate) throw new ChatError(422, "Update the plan for the confirmed specification before requesting review.");
+    if (command === "explain-plan" && ticket?.planNeedsUpdate) throw new ChatError(422, "Update the plan for the confirmed specification before generating an explanation.");
     const inputs = [document, contextPath(change)];
     const currentSpec = ticket?.documents.find(item => item.label === "Specification");
     if (currentSpec) {

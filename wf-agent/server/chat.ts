@@ -8,6 +8,7 @@ import { runCodex } from "./codex.js";
 import { commentSections, contextPath } from "./model.js";
 import { readBoard } from "./repository.js";
 import { specification, specReply } from "./specification.js";
+import { explanationInput, explanationReply, explanationRevision, explanationVersion, readExplanation, renderExplanation } from "./explanation.js";
 
 function field(value: unknown, name: string, max = 1024) {
   if (typeof value !== "string" || !value.trim() || value.length > max) throw new ChatError(400, "Invalid " + name + ".");
@@ -16,7 +17,7 @@ function field(value: unknown, name: string, max = 1024) {
 
 const label = (action: WorkflowAction) => ["wf", action.command, action.change, action.ticket].filter(Boolean).join(" ");
 
-const actionInstructions: Record<WorkflowAction["command"], string> = {
+const actionInstructions: Record<Exclude<WorkflowAction["command"], "explain-plan">, string> = {
   status: "Follow the status reference, including active STATUS.md reconciliation when needed.",
   plan: "Run wf plan for the selected ticket. Create or update PLAN.md and PLAN-BRIEF.md together. When specDigest is provided, record it unquoted as spec_digest in PLAN.md frontmatter and map all behavior scenarios and protected behaviors to verification. Move a successfully planned Draft ticket to To Do and update STATUS.md. A To Do ticket stays in To Do.",
   specify: "The user confirmed the full approvedSpec displayed in the board. Run wf specify for the selected ticket using this confirmation. Save the exact approved Markdown body with workflow date metadata. Preserve the ticket stage and run the workflow validator.",
@@ -25,6 +26,7 @@ const actionInstructions: Record<WorkflowAction["command"], string> = {
 };
 
 function actionInput(action: WorkflowAction) {
+  if (action.command === "explain-plan") throw new ChatError(400, "Explain plan is a read-only action.");
   return [
     "Run the installed wf skill for this authorized invocation.",
     JSON.stringify({ command: action.command, change: action.change, ticket: action.ticket, stage: action.stage, branch: action.branch,
@@ -103,6 +105,35 @@ export class BoardChats {
     });
   }
 
+  async explanation(query: URLSearchParams) {
+    const changeId = field(query.get("change"), "change");
+    const ticketId = field(query.get("ticket"), "ticket");
+    const board = await readBoard(this.files.root);
+    const change = board.changes.find(item => item.id === changeId);
+    const ticket = change?.tickets.find(item => item.id === ticketId);
+    if (!change || !ticket) throw new ChatError(404, "The ticket is no longer on the board.");
+    const report = this.store.explanation(changeId, ticketId);
+    if (!query.has("file")) {
+      return { status: report ? (report.version === explanationVersion && report.revision === explanationRevision(ticket) ? "ready" : "outdated") : "unavailable" };
+    }
+    if (!report) throw new ChatError(404, "Generate an explanation first.");
+    let diffUrl: string | undefined;
+    if (ticket.documents.some(doc => doc.label === "PR delivery")) {
+      const path = contextPath(change, ticket).replace(/TICKET\.md$/, "TO-PR.md");
+      const journal = await readFile(await this.files.file(path), "utf8");
+      const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(journal);
+      const value = object(header && parse(header[1], { schema: "failsafe" })).pr_url;
+      if (typeof value === "string" && value === displayText(value) && URL.canParse(value)) {
+        const url = new URL(value);
+        if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
+          if (url.hostname === "github.com" && /\/pull\/\d+\/?$/.test(url.pathname)) url.pathname = url.pathname.replace(/\/$/, "") + "/files";
+          diffUrl = url.href;
+        }
+      }
+    }
+    return renderExplanation(report, diffUrl);
+  }
+
   async create(body: Record<string, unknown>) {
     if (body.action === undefined) return this.store.create();
     const request = object(body.action);
@@ -115,11 +146,11 @@ export class BoardChats {
     const id = this.store.create();
     const run = this.store.edit(id, (state, emit) => {
       state.title = cardActions[command].title + " · " + ticket;
-      if (command === "specify") return this.store.claim(state, false);
+      if (command === "specify" || command === "explain-plan") return this.store.claim(state, false);
       state.proposal = proposal;
       emit({ id: proposal.id, kind: "decision", title: "Proposed " + label(proposal), text: proposal.reason });
     });
-    if (run) this.launch(id, run, undefined, specInput(proposal), undefined, proposal);
+    if (run) this.launch(id, run, undefined, command === "explain-plan" ? explanationInput(proposal) : specInput(proposal), undefined, proposal);
     return id;
   }
 
@@ -183,7 +214,7 @@ export class BoardChats {
           thread: threadId => {
             this.store.edit(id, (state, emit) => {
               if (!action && !draft) state.thread = threadId;
-              else if (draft) emit({ id: run + "/" + threadId, kind: "tool", title: "Drafting specification", text: "Codex workflow thread " + threadId });
+              else if (draft) emit({ id: run + "/" + threadId, kind: "tool", title: draft.command === "explain-plan" ? "Generating plan explanation" : "Drafting specification", text: "Codex workflow thread " + threadId });
               else if (action) emit({ id: run + "/" + threadId, kind: "tool", title: "Running " + label(action), text: "Codex workflow thread " + threadId });
             });
           },
@@ -225,9 +256,18 @@ export class BoardChats {
               this.replies.delete(prompt.id);
             });
           }
-          }, stop.signal, draft ? specReply : undefined);
+          }, stop.signal, draft?.command === "explain-plan" ? explanationReply : draft ? specReply : undefined);
         const reply = await invoke(thread, input, action, draft);
-        if (draft) {
+        if (draft?.command === "explain-plan") {
+          const board = await readBoard(this.files.root);
+          const ticket = board.changes.find(item => item.id === draft.change)?.tickets.find(item => item.id === draft.ticket);
+          if (!ticket) throw new Error("The ticket moved or is no longer available.");
+          const report = await readExplanation(this.files, reply, ticket);
+          await verifyAction(this.files, draft);
+          stop.signal.throwIfAborted();
+          this.store.saveExplanation(draft.change, ticket.id, report);
+          entry({ id: "explanation", kind: "notice", title: "Plan explanation ready", text: "Open or download the HTML from ticket details." });
+        } else if (draft) {
           const spec = specification(reply);
           await verifyAction(this.files, draft);
           stop.signal.throwIfAborted();

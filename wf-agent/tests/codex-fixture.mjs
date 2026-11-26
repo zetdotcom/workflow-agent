@@ -91,6 +91,21 @@ async function turn(params, turnId) {
       await record({ event: "hostPermission", decision: decision.decision });
       text = "Status has been checked.";
     }
+  } else if (params.outputSchema?.properties?.diagrams) {
+    text = JSON.stringify({
+      summary: "Delivery will queue paid receipts and retry interrupted email sends.",
+      diagrams: [{
+        title: "Receipt delivery",
+        current: { nodes: [{ id: "order", label: "Paid order" }, { id: "mail", label: "Send receipt" }],
+          edges: [{ from: "order", to: "mail", label: "send immediately" }] },
+        proposed: { nodes: [{ id: "order", label: "Paid order" }, { id: "queue", label: "Receipt queue" }, { id: "mail", label: "Send receipt" }],
+          edges: [{ from: "order", to: "queue", label: "enqueue" }, { from: "queue", to: "mail", label: "retry delivery" }] }
+      }],
+      codeExamples: [{ path: "checkout.js", symbol: "deliverReceipt", startLine: 1, endLine: 2,
+        proposed: "export function deliverReceipt(order) { return queue.enqueue(order); }",
+        explanation: "Receipt delivery moves into a retryable queue." }],
+      reviewFocus: ["Review queue ordering and duplicate receipt behavior."], uncertainties: []
+    });
   } else if (params.outputSchema?.properties?.markdown) {
     const draft = JSON.parse(input.split("\n")[1]);
     const scenario = draft.feedback ? "Delivery reminder" : "Receipt delivery";

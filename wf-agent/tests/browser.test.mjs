@@ -5,7 +5,7 @@ import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { commitWorkflowFixture, fixture, peerEnvironment } from "./fixture.mjs";
 
@@ -298,6 +298,51 @@ test("preserves section comments across document revisions and board restarts", 
     await details.getByText("Include retry coverage.").waitFor();
     await details.getByText(/Earlier revision/).waitFor();
   }, env);
+});
+
+test("downloads an offline explanation with diagrams, source excerpts, and revision status", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  const ticket = await createTicket(change, "2.todo", "001-receipts", "Receipts");
+  const plan = join(ticket, "PLAN.md");
+  await writeFile(plan, "# Implementation Plan\n\nQueue receipt delivery.");
+  await writeFile(join(ticket, "PLAN-BRIEF.md"), "# Plan Brief\n\nAdd the receipt queue.");
+  await writeFile(join(repository, "checkout.js"), "export function deliverReceipt(order) {\n  return sendEmail(order);\n}\n");
+
+  await withBoard(repository, async (page, screenshot) => {
+    await link(page, "Tickets").click();
+    await link(page, "001 Receipts").click();
+    await page.getByRole("button", { name: "Explain plan", exact: true }).click();
+    await page.getByText("Plan explanation ready", { exact: true }).waitFor();
+    await screenshot("006-explanation-ready");
+    const board = page.url();
+    const downloading = page.waitForEvent("download");
+    await link(page, "Download HTML").click();
+    const download = await downloading;
+    const path = join(repository, "plan-explanation.html");
+    await download.saveAs(path);
+
+    await page.context().setOffline(true);
+    await page.goto(pathToFileURL(path).href);
+    await page.getByRole("heading", { name: "Receipts", exact: true }).waitFor();
+    await page.getByRole("img", { name: "Receipt delivery current" }).waitFor();
+    await page.getByRole("img", { name: "Receipt delivery proposed" }).waitFor();
+    await page.getByText("return sendEmail(order);", { exact: false }).waitFor();
+    await page.getByText("return queue.enqueue(order);", { exact: false }).waitFor();
+    await page.getByText("Review queue ordering and duplicate receipt behavior.").waitFor();
+    assert.equal(await page.locator("script").count(), 0);
+    assert.match(await page.title(), /Plan explanation/);
+    await screenshot("006-explanation-offline");
+    await page.getByRole("heading", { name: "What to inspect during review" }).scrollIntoViewIfNeeded();
+    await screenshot("006-explanation-code");
+    await page.context().setOffline(false);
+    await page.goto(board);
+    await link(page, "Open explanation").waitFor();
+    await writeFile(plan, "# Implementation Plan\n\nChange queue ordering.");
+    await page.getByText("Explanation is outdated", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Regenerate explanation" }).waitFor();
+    await screenshot("006-explanation-outdated");
+  }, await peerEnvironment(t), "006-explain-plan");
 });
 
 test("launches from the invoking repository and shows an empty board", async t => {

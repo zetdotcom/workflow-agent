@@ -108,6 +108,14 @@ export async function startServer(repository: string) {
         json(chats.store.list());
       } else if (path === "/api/ticket-comments") {
         json(await chats.comments(Object.fromEntries(url.searchParams), false));
+      } else if (path === "/api/plan-explanation") {
+        const report = await chats.explanation(url.searchParams);
+        if (typeof report !== "string") json(report);
+        else {
+          response.writeHead(200, { "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "Content-Disposition": (url.searchParams.has("download") ? "attachment" : "inline") + '; filename="plan-explanation.html"' }).end(report);
+        }
       } else if (chatRoute && !chatRoute[2]) {
         json(chats.store.view(chatRoute[1]));
       } else if (path === "/api/files") {
