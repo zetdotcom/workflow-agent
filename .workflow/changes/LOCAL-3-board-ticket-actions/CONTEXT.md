@@ -1,6 +1,6 @@
 ---
 created: 2026-11-25
-updated: 2026-11-25
+updated: 2026-11-26
 ---
 
 # Board ticket actions
@@ -11,7 +11,7 @@ Developers can see ticket stages and read workflow documents in the local board.
 
 ## Goal
 
-A developer can move a ticket from the board, act on missing prerequisites, and generate, read, comment on, review, and explain its spec and plan from ticket details. The board follows the workflow lifecycle and gives the developer enough context to inspect the real code when needed.
+A developer can run the next workflow action from a ticket card, resolve missing prerequisites, and generate, read, comment on, review, and explain its spec and plan from ticket details. The board reflects the resulting workflow stage and gives the developer enough context to inspect the real code when needed.
 
 ## Current State
 
@@ -22,13 +22,14 @@ A developer can move a ticket from the board, act on missing prerequisites, and 
 
 ## Desired State
 
-### Moving tickets
+### Ticket card actions
 
-- The proposed first scope is cross-column moves for ticket cards in the all-tickets and change-scoped views. A parent change follows the stages of its tickets.
-- A drop requests a valid workflow transition. When a prerequisite is missing, the ticket stays where it is and the board explains the blocker and offers a relevant action. Canceling the prompt leaves the ticket where it was.
-- Dropping into **To Do** without a complete plan offers **Generate plan**. On success, a Draft ticket moves to To Do through the existing planning workflow, which saves `PLAN.md` and `PLAN-BRIEF.md` and updates `STATUS.md`.
-- Moving into **In Progress** checks plan readiness, dependencies, and blocked plan reviews under the existing workflow rules. Moving into **Done** checks completion evidence and uses `wf complete` when the ticket is ready. Reopening a Done ticket asks for a reason and records it in the progress log.
-- A successful transition is visible in both views and survives a refresh. The board uses the current workflow state when applying the requested move, including when another process has moved the ticket in the meantime.
+- Show stage-specific action buttons on cards in the all-tickets and change-scoped views. Show at most one primary workflow action and put secondary actions in a `⋯` menu. Cards change columns when the workflow updates the ticket stage on disk. A parent change follows the stages of its tickets.
+- Check the current stage and prerequisites when the user invokes an action. If a prerequisite is missing, explain what is missing and offer the action that resolves it. A stage change appears in both views and survives a refresh.
+- **Draft** offers **Generate plan** and access to **Generate spec**. Successful planning saves `PLAN.md` and `PLAN-BRIEF.md`, updates `STATUS.md`, and moves the ticket to To Do.
+- **To Do** offers **Implement all phases**. The proposed action checks readiness, moves the ticket to In Progress after preflight, and runs implementation, verification, and review. It records the result locally so the developer can resume interrupted work or proceed to PR creation when ready.
+- **In Progress** offers **Resume implementation** for an interrupted run or **Create PR** once the reviewed work is ready. **Create PR** is a separate action that shows the source branch, target branch, and commit range before publication. The `⋯` menu can offer **Mark Done without PR** when the ticket meets the `wf complete` checks.
+- **Done** can offer **Reopen**. Ask for a reason and record it in the progress log when the workflow reopens the ticket.
 
 ### Specification and plan actions
 
@@ -49,32 +50,35 @@ A developer can move a ticket from the board, act on missing prerequisites, and 
 
 ### In Scope
 
-- Workflow-aware cross-column drag for ticket cards, with prerequisite prompts.
+- Stage-specific card actions and prerequisite prompts in both ticket views.
+- A proposed handoff from implementation and review to separately initiated PR creation.
 - Specification and plan generation, viewing, and commenting from ticket details.
 - Plan review and downloadable HTML plan explanations from eligible tickets.
 
 ### Out of Scope
 
-- The proposed scope excludes reordering within a column and dragging a parent change card directly.
 - A terminal `wf explain-plan` command is a possible follow-up. It would call the same generator and use the same prompt and schema as the board.
 
 ## Constraints
 
 - Ticket stage folders remain the source of truth. Update `STATUS.md` when a ticket moves. Preserve the workflow's planning, review, completion, and reopening checks.
-- A fresh `wf to-pr` run starts from To Do. Resuming from In Progress requires an existing delivery journal. Design the In Progress interaction with that distinction in mind.
+- A fresh `wf to-pr` run starts from To Do today. Resuming from In Progress requires an existing delivery journal. The proposed handoff can build on that journal to record the reviewed commit and verification evidence for **Create PR**.
 - Treat model output and repository file contents as data. The app controls HTML rendering and checks the model's output before saving it.
 
 ## Open Questions
 
-- Does a valid drop into In Progress only move the ticket, or offer to start implementation or PR delivery? Which backward drops should the board support beyond reopening Done?
+- How should the terminal and board chat expose the split? The review explored `wf to-pr prepare` and `wf to-pr publish`, as well as separate `wf prepare-pr` and `wf publish-pr` commands that an end-to-end `wf to-pr` would call.
 - Should comments live in Codex chat, persist on the document, or persist on the document with an option to send them to Codex?
-- Confirm the proposed drag scope of ticket cards moving across columns in both ticket views.
 
 ## Raw Context
 
 - The developer wants a missing plan to trigger a prompt when dropping a ticket into To Do, and equivalent prompts when other transitions have unmet prerequisites.
 - The developer wants easy spec and plan generation, a plan-review button, and a way to view and comment on both documents.
 - The developer wants a To Do **Explain plan** action that generates HTML, visualizes the current and new design, and includes some proposed code so readers have enough context to decide when to inspect the actual implementation.
+
+### Follow-up from Review board ticket actions
+
+- The developer proposed stage-specific buttons. Cards move when the action changes the ticket stage. They also proposed separate actions for implementing all phases and creating a PR, and a three-dot menu for secondary actions to keep the cards easy to scan.
 
 ### Proposed Explain plan prompt
 
