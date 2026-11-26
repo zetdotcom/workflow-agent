@@ -35,7 +35,7 @@ A developer can run the next workflow action from a ticket card, resolve missing
 ### Specification and plan actions
 
 - Offer **Generate spec** and **Generate plan** directly from ticket details. Render the complete spec draft and accept feedback before asking for confirmation to save it. Planning supports tickets without a specification.
-- When a spec is confirmed after planning or its behavior changes, reconcile the plan and its verification coverage with the current spec before implementation.
+- When a developer confirms a new spec or a material behavior change in the board and the ticket already has a plan, automatically update `PLAN.md` and `PLAN-BRIEF.md` through the planning workflow. Show progress, and offer a retry if the update fails. Implementation requires the updated plan to cover the confirmed behavior scenarios.
 - Let the developer read the full spec and plan and leave persistent comments on specific sections. Comments are attached to the document and revision within the ticket, so developers can find the feedback again after reopening the board.
 - Put **Review plan** next to the plan for eligible To Do tickets. Make clear that the action may revise both plan files. Show the verdict and any resulting edits so the developer can inspect them.
 
@@ -67,10 +67,6 @@ A developer can run the next workflow action from a ticket card, resolve missing
 - A fresh `wf to-pr` run starts from To Do today. Resuming from In Progress requires an existing delivery journal. The proposed handoff can build on that journal to record the reviewed commit and verification evidence for **Create PR**.
 - Treat model output and repository file contents as data. The app controls HTML rendering and checks the model's output before saving it.
 
-## Open Questions
-
-- When a new or materially revised spec is confirmed for a planned ticket, should the board offer **Update plan** or start updating the plan automatically?
-
 ## Raw Context
 
 - The developer wants a missing plan to trigger a prompt when dropping a ticket into To Do, and equivalent prompts when other transitions have unmet prerequisites.
@@ -82,6 +78,7 @@ A developer can run the next workflow action from a ticket card, resolve missing
 - The developer proposed stage-specific buttons. Cards move when the action changes the ticket stage. They also proposed separate actions for implementing all phases and creating a PR, and a three-dot menu for secondary actions to keep the cards easy to scan.
 - The developer confirmed that terminal `wf to-pr` remains end to end. The board and board chat prepare and publish separately using the same workflow steps. Board chat shows the reviewed commit and target branch before asking for publication approval. Spec and plan comments should persist.
 - The developer confirmed that all-phase implementation requires specified behaviors.
+- The developer confirmed that spec approval should automatically update an existing plan.
 
 ### Proposed Explain plan prompt
 
