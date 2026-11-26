@@ -24,6 +24,7 @@ export interface WorkflowAction extends BoardSelection {
   destinations?: string[];
   head?: string;
   specIdentity?: string;
+  specDigest?: string;
   planIdentity?: string;
   plan?: string;
   spec?: string;

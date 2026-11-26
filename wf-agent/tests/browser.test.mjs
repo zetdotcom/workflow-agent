@@ -198,6 +198,56 @@ test("reviews a To Do plan and displays its verdict and revised documents", asyn
   }, await peerEnvironment(t), "004-plan-review");
 });
 
+test("updates a planned ticket after spec confirmation and retries interrupted planning", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  const success = await createTicket(change, "2.todo", "001-receipts", "Receipts");
+  const failure = await createTicket(change, "2.todo", "002-plan-update", "Reminder");
+  for (const ticket of [success, failure]) {
+    await writeFile(join(ticket, "PLAN.md"), "# Implementation Plan\n\nInitial plan.");
+    await writeFile(join(ticket, "PLAN-BRIEF.md"), "# Plan Brief\n\nInitial brief.");
+  }
+
+  await withBoard(repository, async (page, screenshot) => {
+    await link(page, "Tickets").click();
+    async function confirmFromCard(name) {
+      await link(page, name).click();
+      await page.getByRole("button", { name: "Generate spec" }).click();
+      await page.getByRole("heading", { name: "Receipt delivery" }).waitFor();
+      await page.getByRole("button", { name: "Confirm specification", exact: true }).click();
+    }
+    await confirmFromCard("001 Receipts");
+    await page.getByText("Plan updated", { exact: true }).waitFor();
+    assert.match(await readFile(join(success, "PLAN.md"), "utf8"), /\| Receipt delivery \| Receipt page \| Browser test \| 1 \|/);
+    assert.match(await readFile(join(success, "PLAN-BRIEF.md"), "utf8"), /Email receipt delivery/);
+    await screenshot("003-plan-updated");
+
+    await page.getByRole("button", { name: "Generate spec" }).click();
+    await page.getByRole("heading", { name: "Receipt delivery" }).waitFor();
+    const feedback = page.getByRole("textbox", { name: "Message Codex" });
+    await feedback.fill("Add a delivery reminder to the behavior.");
+    await feedback.press("Enter");
+    await page.getByRole("heading", { name: "Delivery reminder" }).waitFor();
+    await page.getByRole("button", { name: "Confirm specification", exact: true }).click();
+    await page.getByText("Plan updated", { exact: true }).waitFor();
+    assert.match(await readFile(join(success, "PLAN.md"), "utf8"), /\| Delivery reminder \| Receipt page \| Browser test \| 1 \|/);
+    await screenshot("003-plan-updated-after-revision");
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await closeDetails(page);
+    await confirmFromCard("002 Reminder");
+    await page.getByText("The plan update was interrupted.", { exact: true }).waitFor();
+    assert.match(await readFile(join(failure, "SPEC.md"), "utf8"), /### Receipt delivery/);
+    assert.match(await readFile(join(failure, "PLAN.md"), "utf8"), /Initial plan/);
+    await page.getByText("The plan needs to be updated for the confirmed specification.", { exact: true }).waitFor();
+    await screenshot("003-plan-retry-available");
+    await page.getByRole("button", { name: "Update plan", exact: true }).click();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await page.getByText("Plan ready", { exact: true }).waitFor();
+    assert.match(await readFile(join(failure, "PLAN.md"), "utf8"), /spec_digest: [a-f0-9]{64}/);
+    await page.getByRole("button", { name: "Update plan", exact: true }).waitFor({ state: "detached" });
+  }, await peerEnvironment(t), "003-spec-plan-reconciliation");
+});
+
 test("launches from the invoking repository and shows an empty board", async t => {
   const repository = await fixture(t);
   await mkdir(join(repository, ".workflow"));

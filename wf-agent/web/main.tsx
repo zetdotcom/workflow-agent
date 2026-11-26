@@ -245,12 +245,15 @@ function App() {
         value && <section key={label}><h3>{label}</h3><RichText text={value} /></section>)}
       <section><h3>Documents</h3>
         <div className="ticket-document-actions">
-          {ticket.stage === "Draft" && <button className="ticket-action" type="button" disabled={actionPending}
+          {(ticket.stage === "Draft" || ticket.stage === "To Do") && <button className="ticket-action" type="button" disabled={actionPending}
             onClick={() => runAction("specify", change.id, ticket.id)}>Generate spec</button>}
-          {ticket.stage === "To Do" && ["Plan", "Plan brief"].every(label => ticket.documents.some(doc => doc.label === label)) &&
+          {ticket.stage === "To Do" && ticket.planNeedsUpdate && <button className="ticket-action" type="button" disabled={actionPending}
+            onClick={() => runAction("plan", change.id, ticket.id)}>Update plan</button>}
+          {ticket.stage === "To Do" && !ticket.planNeedsUpdate && ["Plan", "Plan brief"].every(label => ticket.documents.some(doc => doc.label === label)) &&
             <button className="ticket-action" type="button" disabled={actionPending}
               onClick={() => runAction("plan-review", change.id, ticket.id)}>Review plan</button>}
         </div>
+        {ticket.stage === "To Do" && ticket.planNeedsUpdate && <p role="status">The plan needs to be updated for the confirmed specification.</p>}
         {ticket.documents.map(doc => <TicketDocument key={doc.label} document={doc} />)}
       </section>
     </Panel>}

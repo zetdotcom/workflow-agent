@@ -1,6 +1,6 @@
 // A subprocess peer for deterministic app-server contract tests. It never contacts a model or a remote.
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -31,14 +31,25 @@ async function turn(params, turnId) {
     await record({ event: "execute", action, skill: params.input[1]?.name, authorizedPublication: input.includes("PR publication after all required checks pass") });
     if (action.command === "plan") {
       if (action.ticket === "002-fails") failure = "The planning inputs are incomplete.";
+      else if (action.ticket === "002-plan-update" && action.reason.startsWith("Update the plan for")) failure = "The plan update was interrupted.";
       else {
         const root = join(cwd, ".workflow", "changes", action.change);
-        const dir = join(root, "1.draft", action.ticket);
-        await writeFile(join(dir, "PLAN.md"), "# Implementation Plan\n\nDeliver receipts by email.");
+        const dir = join(root, action.stage === "To Do" ? "2.todo" : "1.draft", action.ticket);
+        let plan = "# Implementation Plan\n\nDeliver receipts by email.";
+        if (action.specDigest) {
+          const spec = await readFile(join(dir, "SPEC.md"), "utf8");
+          const scenarios = [...spec.matchAll(/^### (.+)$/gm)].map(match => match[1]);
+          plan = "---\ncreated: 2026-11-26\nupdated: 2026-11-26\nspec_digest: " + action.specDigest + "\n---\n\n" + plan +
+            "\n\n## Specification Verification\n\n| Scenario | Seam | Evidence | Phase |\n| --- | --- | --- | --- |\n" +
+            scenarios.map(heading => "| " + heading + " | Receipt page | Browser test | 1 |").join("\n");
+        }
+        await writeFile(join(dir, "PLAN.md"), plan);
         await writeFile(join(dir, "PLAN-BRIEF.md"), "# Plan Brief\n\nEmail receipt delivery.");
-        await writeFile(join(root, "STATUS.md"), "# Checkout\n\n- 001 Receipts — To Do");
-        await mkdir(join(root, "2.todo"), { recursive: true });
-        await rename(dir, join(root, "2.todo", action.ticket));
+        if (action.stage === "Draft") {
+          await writeFile(join(root, "STATUS.md"), "# Checkout\n\n- 001 Receipts — To Do");
+          await mkdir(join(root, "2.todo"), { recursive: true });
+          await rename(dir, join(root, "2.todo", action.ticket));
+        }
         text = "The implementation plan is ready.";
       }
     } else if (action.command === "specify") {

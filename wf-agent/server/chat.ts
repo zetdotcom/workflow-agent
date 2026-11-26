@@ -18,11 +18,21 @@ const label = (action: WorkflowAction) => ["wf", action.command, action.change, 
 
 const actionInstructions: Record<WorkflowAction["command"], string> = {
   status: "Follow the status reference, including active STATUS.md reconciliation when needed.",
-  plan: "Run wf plan for the selected Draft ticket. Follow the planning workflow to create PLAN.md and PLAN-BRIEF.md, move the ticket to To Do, and update STATUS.md. Leave it in Draft if planning is blocked.",
+  plan: "Run wf plan for the selected ticket. Create or update PLAN.md and PLAN-BRIEF.md together. When specDigest is provided, record it unquoted as spec_digest in PLAN.md frontmatter and map all behavior scenarios and protected behaviors to verification. Move a successfully planned Draft ticket to To Do and update STATUS.md. A To Do ticket stays in To Do.",
   specify: "The user confirmed the full approvedSpec displayed in the board. Run wf specify for the selected ticket using this confirmation. Save the exact approved Markdown body with workflow date metadata. Preserve the ticket stage and run the workflow validator.",
   "plan-review": "Run wf plan-review for the selected ticket. Record the verdict. If the workflow calls for revisions, update both plan files and report the edits.",
   "to-pr": "The user authorizes implementation through PR publication after all required checks pass. Proceed through delivery without a second publication confirmation. If a required check fails or cannot be verified, stop before publication and report the blocker. Honor all repository and host policies."
 };
+
+function actionInput(action: WorkflowAction) {
+  return [
+    "Run the installed wf skill for this authorized invocation.",
+    JSON.stringify({ command: action.command, change: action.change, ticket: action.ticket, stage: action.stage, branch: action.branch,
+      remote: action.remote, reason: action.reason, approvedHead: action.head, specIdentity: action.specIdentity, specDigest: action.specDigest, planIdentity: action.planIdentity,
+      approvedSpec: action.command === "specify" ? action.spec : undefined }),
+    actionInstructions[action.command]
+  ].join("\n");
+}
 
 function specInput(draft: WorkflowAction, feedback?: string, files: string[] = []) {
   return [
@@ -34,6 +44,15 @@ function specInput(draft: WorkflowAction, feedback?: string, files: string[] = [
 async function verifyAction(files: RepositoryFiles, action: WorkflowAction) {
   const current = await prepareAction(files, action.command, action.change, action.ticket ?? "", action.reason, action.remote);
   if (current.fingerprint !== action.fingerprint) throw new ChatError(409, "The workflow inputs changed. Ask Codex to prepare a fresh proposal.");
+}
+
+async function completedPlan(files: RepositoryFiles, action: WorkflowAction) {
+  const board = await readBoard(files.root);
+  const ticket = board.changes.find(item => item.id === action.change)?.tickets.find(item => item.id === action.ticket);
+  const plan = ticket?.documents.find(doc => doc.label === "Plan")?.markdown;
+  if (ticket?.stage !== "To Do" || !plan || !ticket.documents.some(doc => doc.label === "Plan brief" && doc.markdown) || ticket.planNeedsUpdate) {
+    throw new Error("The planning workflow did not produce a current plan and brief in To Do. Inspect the run activity for the blocker.");
+  }
 }
 
 async function deliveryReceipt(files: RepositoryFiles, action: WorkflowAction) {
@@ -125,14 +144,7 @@ export class BoardChats {
       emit({ id: randomUUID(), kind: "decision", title: body.approve ? "Authorized" : "Declined", text: label(proposed) });
       return body.approve ? this.store.claim(state, true) : undefined;
     });
-    if (run) {
-      const input = ["Run the installed wf skill for this authorized invocation.",
-        JSON.stringify({ command: proposed.command, change: proposed.change, ticket: proposed.ticket, stage: proposed.stage, branch: proposed.branch,
-          remote: proposed.remote, approvedHead: proposed.head, specIdentity: proposed.specIdentity, planIdentity: proposed.planIdentity,
-          approvedSpec: proposed.command === "specify" ? proposed.spec : undefined }),
-        actionInstructions[proposed.command]].join("\n");
-      this.launch(id, run, undefined, input, proposed);
-    }
+    if (run) this.launch(id, run, undefined, actionInput(proposed), proposed);
   }
 
   private launch(id: string, run: string, thread: string | undefined, input: string, action?: WorkflowAction, draft?: WorkflowAction) {
@@ -145,7 +157,8 @@ export class BoardChats {
       let failed = false;
       try {
         if (this.closing) throw new Error("Board is shutting down.");
-        const reply = await runCodex(this.files.root, thread, input, action, {
+        const invoke = (startingThread: string | undefined, input: string, action?: WorkflowAction, draft?: WorkflowAction) =>
+          runCodex(this.files.root, startingThread, input, action, {
           beforeTurn: async () => {
             const target = action ?? draft;
             if (target) await verifyAction(this.files, target);
@@ -153,8 +166,8 @@ export class BoardChats {
           thread: threadId => {
             this.store.edit(id, (state, emit) => {
               if (!action && !draft) state.thread = threadId;
-              else if (draft) emit({ id: run, kind: "tool", title: "Drafting specification", text: "Codex workflow thread " + threadId });
-              else if (action) emit({ id: run, kind: "tool", title: "Running " + label(action), text: "Codex workflow thread " + threadId });
+              else if (draft) emit({ id: run + "/" + threadId, kind: "tool", title: "Drafting specification", text: "Codex workflow thread " + threadId });
+              else if (action) emit({ id: run + "/" + threadId, kind: "tool", title: "Running " + label(action), text: "Codex workflow thread " + threadId });
             });
           },
           entry,
@@ -195,7 +208,8 @@ export class BoardChats {
               this.replies.delete(prompt.id);
             });
           }
-        }, stop.signal, draft ? specReply : undefined);
+          }, stop.signal, draft ? specReply : undefined);
+        const reply = await invoke(thread, input, action, draft);
         if (draft) {
           const spec = specification(reply);
           await verifyAction(this.files, draft);
@@ -211,11 +225,7 @@ export class BoardChats {
             outcome = "Published pull request: " + url;
             entry({ id: "outcome", kind: "notice", title: "PR published", text: url, url });
           } else if (action.command === "plan") {
-            const board = await readBoard(this.files.root);
-            const ticket = board.changes.find(item => item.id === action.change)?.tickets.find(item => item.id === action.ticket);
-            if (ticket?.stage !== "To Do" || !["Plan", "Plan brief"].every(name => ticket.documents.some(doc => doc.label === name && doc.markdown))) {
-              throw new Error("The planning workflow did not produce a plan and brief in To Do. Inspect the run activity for the blocker.");
-            }
+            await completedPlan(this.files, action);
             outcome = reply;
             entry({ id: "outcome", kind: "notice", title: "Plan ready", text: label(action) });
           } else if (action.command === "specify" || action.command === "plan-review") {
@@ -227,6 +237,13 @@ export class BoardChats {
                 throw new Error("The workflow did not save the confirmed specification.");
               }
               entry({ id: "outcome", kind: "notice", title: "Specification saved", text: label(action) });
+              if (ticket.stage === "To Do" && ticket.planNeedsUpdate) {
+                const plan = await prepareAction(this.files, "plan", action.change, action.ticket!, "Update the plan for the confirmed specification.");
+                entry({ id: "replan", kind: "notice", title: "Updating plan", text: "Reconcile the plan and brief with the confirmed specification." });
+                await invoke(undefined, actionInput(plan), plan);
+                await completedPlan(this.files, plan);
+                entry({ id: "replan-done", kind: "notice", title: "Plan updated", text: label(plan) });
+              }
             } else {
               const reviews = document("Reviews");
               const latest = reviews.split(/^###\s+Plan Review\b/im).at(-1);

@@ -14,6 +14,13 @@ export function scenarioHeadings(markdown: string) {
   return [...(scenarios ?? "").matchAll(/^###[ \t]+(.+?)\s*$/gm)].map(heading => heading[1]);
 }
 
+export function planCoversSpec(plan: string, spec: string) {
+  const scenarios = scenarioHeadings(spec);
+  const mapping = plan.split(/^## /m).find(section => /^Specification Verification[ \t]*\n/i.test(section)) ?? "";
+  const rows = mapping.split("\n").filter(line => line.trim().startsWith("|")).map(line => line.split("|").slice(1, -1).map(cell => cell.trim()));
+  return scenarios.length > 0 && scenarios.every(heading => rows.some(row => row[0] === heading && row[1] && row[2]));
+}
+
 export function specification(input: string) {
   let value: unknown;
   try { value = JSON.parse(input); }

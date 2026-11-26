@@ -215,7 +215,7 @@ export function ChatDock({ host, revision, selectedPath, selection, actionChat }
           {proposal.plan && <details><summary>Implementation plan</summary><RichText text={proposal.plan} /></details>}
           {proposal.command === "to-pr" && <p>Includes implementation, verification, review, and PR publication when checks pass.</p>}
           {proposal.command === "status" && <p>Includes repairing the change’s status file if it is out of date.</p>}
-          {proposal.command === "plan" && <p>Successful planning moves the ticket to To Do.</p>}
+          {proposal.command === "plan" && <p>{proposal.stage === "Draft" ? "Successful planning moves the ticket to To Do." : "Update the plan and brief for the confirmed specification."}</p>}
           <div className="chat-actions"><button type="button" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: false })}>Decline</button>
             <button type="button" className="primary" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: true })}>
               {proposal.command === "specify" ? "Confirm specification" : "Authorize and run"}

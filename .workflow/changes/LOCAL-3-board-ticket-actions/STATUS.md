@@ -4,13 +4,12 @@ updated: 2026-11-26
 
 # Board ticket actions
 
-## Progress: 3/10 done
+## Progress: 4/10 done
 
 ### In Progress
 
 ### Todo
 
-- `003` Refresh the plan after spec confirmation — draft; depends on `002`
 - `005` Persist spec and plan comments — draft; dependencies: none
 - `006` Explain a plan as standalone HTML — draft; dependencies: none
 - `007` Checkpoint terminal PR delivery — draft; dependencies: none
@@ -22,4 +21,5 @@ updated: 2026-11-26
 
 - `001` Generate a plan from a Draft card
 - `002` Generate and confirm a behavior spec
+- `003` Refresh the plan after spec confirmation
 - `004` Review a plan from ticket details

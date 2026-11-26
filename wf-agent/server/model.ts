@@ -15,6 +15,7 @@ export interface Ticket {
   scope: string;
   criteria: string;
   documents: Document[];
+  planNeedsUpdate?: boolean;
 }
 
 export interface Change {
