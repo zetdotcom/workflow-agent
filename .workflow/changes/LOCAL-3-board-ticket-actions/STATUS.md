@@ -4,16 +4,12 @@ updated: 2026-11-26
 
 # Board ticket actions
 
-## Progress: 6/10 done
+## Progress: 10/10 done
 
 ### In Progress
 
 ### Todo
 
-- `007` Checkpoint terminal PR delivery — draft; dependencies: none
-- `008` Prepare and resume implementation from cards and chat — draft; depends on `003`, `007`
-- `009` Publish reviewed work from cards and chat — draft; depends on `008`
-- `010` Complete locally and reopen from cards — draft; depends on `001`, `007`
 
 ### Done
 
@@ -23,3 +19,7 @@ updated: 2026-11-26
 - `004` Review a plan from ticket details
 - `005` Persist spec and plan comments
 - `006` Explain a plan as standalone HTML
+- `007` Checkpoint terminal PR delivery
+- `008` Prepare and resume implementation from cards and chat
+- `009` Publish reviewed work from cards and chat
+- `010` Complete locally and reopen from cards

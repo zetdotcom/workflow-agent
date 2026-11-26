@@ -4,7 +4,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { contextPath, stages, type Board, type Change, type Document, type Stage, type Ticket } from "../server/model";
 import { api, ChatDock } from "./chat";
-import type { CardAction } from "../server/chat-model";
+import { cardActions, type CardAction } from "../server/chat-model";
 import { RichText } from "./rich-text";
 import { TicketComments } from "./ticket-comments";
 import { PlanExplanation } from "./plan-explanation";
@@ -75,13 +75,33 @@ function ChangeCard({ change }: { change: Change }) {
 
 type PanelLinkHandler = React.MouseEventHandler<HTMLAnchorElement>;
 
-type TicketAction = (command: CardAction, changeId: string, ticketId: string) => void;
+type TicketAction = (command: CardAction, changeId: string, ticketId: string, reason?: string) => void;
+
+function primaryAction(ticket: Ticket): CardAction | undefined {
+  if (ticket.stage === "Draft") return "plan";
+  if (ticket.stage === "Done") return "reopen";
+  if (ticket.stage === "In Progress") {
+    if (ticket.readyToPublish) return "publish-pr";
+    if (ticket.runState && /^(preflight|phase-[1-9][0-9]*|final-verification|review|review-repair|blocked)$/.test(ticket.runState)) return "prepare-pr";
+  }
+  if (ticket.stage === "To Do") {
+    if (!ticket.documents.some(doc => doc.label === "Specification")) return "specify";
+    return ticket.planNeedsUpdate ? "plan" : "prepare-pr";
+  }
+}
 
 function TicketCard({ change, ticket, scoped, openPanel, runAction, actionPending }: {
   change: Change; ticket: Ticket; scoped: boolean; openPanel: PanelLinkHandler; runAction: TicketAction; actionPending: boolean;
 }) {
   const parent = changePath(change.id);
+  const [reopeningReason, setReopeningReason] = useState<string>();
   const ticketBase = scoped ? parent + "/tickets" : ticketsPath + "/" + encodeURIComponent(change.id);
+  const primary = primaryAction(ticket);
+  const canComplete = ticket.stage === "In Progress" && ticket.documents.some(doc => doc.label === "Progress") &&
+    (!ticket.runState || ["ready-for-pr", "reopened"].includes(ticket.runState));
+  const secondary = ticket.stage === "Draft" ? "specify" : canComplete ? "complete" : undefined;
+  const title = primary === "prepare-pr" && ticket.stage === "In Progress" ? "Resume implementation"
+    : primary === "plan" && ticket.stage === "To Do" ? "Update plan" : primary ? cardActions[primary].title : "";
   return <article className="card ticket-card">
     <h3><a className="ticket-link" href={ticketBase + "/" + encodeURIComponent(ticket.id)} onClick={openPanel}>
       <code>{ticketKey(ticket.id)}</code>
@@ -91,17 +111,29 @@ function TicketCard({ change, ticket, scoped, openPanel, runAction, actionPendin
       <a className="parent-link" href={parent} aria-label={"Parent change " + changeKey(change.id)}>
         <code>{changeKey(change.id)}</code>
       </a>
-      {ticket.stage === "Draft" && <button type="button" className="ticket-action" disabled={actionPending}
-        onClick={() => runAction("plan", change.id, ticket.id)}>Generate plan</button>}
-      {ticket.stage === "Draft" && <details className="ticket-action-menu">
+      {primary && reopeningReason === undefined && <button type="button" className="ticket-action" disabled={actionPending}
+        onClick={() => primary === "reopen" ? setReopeningReason("") : runAction(primary, change.id, ticket.id)}>{title}</button>}
+      {secondary && <details className="ticket-action-menu">
         <summary aria-label="More ticket actions">⋯</summary>
         <button type="button" className="ticket-action" disabled={actionPending}
           onClick={event => {
             event.currentTarget.closest("details")?.removeAttribute("open");
-            runAction("specify", change.id, ticket.id);
-          }}>Generate spec</button>
+            runAction(secondary, change.id, ticket.id);
+          }}>{cardActions[secondary].title}</button>
       </details>}
     </div>
+    {ticket.stage === "Done" && reopeningReason !== undefined && <form className="ticket-reopen" onSubmit={event => {
+      event.preventDefault();
+      if (!reopeningReason.trim() || actionPending) return;
+      runAction("reopen", change.id, ticket.id, reopeningReason);
+      setReopeningReason(undefined);
+    }}>
+      <label>Reason for reopening
+        <textarea rows={2} maxLength={1000} value={reopeningReason} onChange={event => setReopeningReason(event.target.value)} autoFocus />
+      </label>
+      <div><button className="ticket-action" type="submit" disabled={actionPending || !reopeningReason.trim()}>Reopen ticket</button>
+        <button className="ticket-action" type="button" onClick={() => setReopeningReason(undefined)}>Cancel</button></div>
+    </form>}
   </article>;
 }
 
@@ -178,11 +210,11 @@ function App() {
     setHash(location.hash);
   }
 
-  const runAction: TicketAction = (command, change, ticket) => {
+  const runAction: TicketAction = (command, change, ticket, reason) => {
     if (actionPending) return;
     setActionPending(true);
     setActionError("");
-    void api<{ id: string }>("chats", { action: { command, change, ticket } })
+    void api<{ id: string }>("chats", { action: { command, change, ticket, reason } })
       .then(response => setActionChat(response.id))
       .catch(cause => setActionError(cause instanceof Error ? cause.message : "Could not start the ticket action."))
       .finally(() => setActionPending(false));

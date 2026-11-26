@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
-import { commitWorkflowFixture, fixture, peerEnvironment } from "./fixture.mjs";
+import { commitWorkflowFixture, fixture, peerEnvironment, writePlannedDocuments } from "./fixture.mjs";
 
 const launcher = fileURLToPath(new URL("../bin/wf-agent.js", import.meta.url));
 let browser;
@@ -212,7 +212,7 @@ test("updates a planned ticket after spec confirmation and retries interrupted p
     await link(page, "Tickets").click();
     async function confirmFromCard(name) {
       await link(page, name).click();
-      await page.getByRole("button", { name: "Generate spec" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Generate spec" }).click();
       await page.getByRole("heading", { name: "Receipt delivery" }).waitFor();
       await page.getByRole("button", { name: "Confirm specification", exact: true }).click();
     }
@@ -222,7 +222,7 @@ test("updates a planned ticket after spec confirmation and retries interrupted p
     assert.match(await readFile(join(success, "PLAN-BRIEF.md"), "utf8"), /Email receipt delivery/);
     await screenshot("003-plan-updated");
 
-    await page.getByRole("button", { name: "Generate spec" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Generate spec" }).click();
     await page.getByRole("heading", { name: "Receipt delivery" }).waitFor();
     const feedback = page.getByRole("textbox", { name: "Message Codex" });
     await feedback.fill("Add a delivery reminder to the behavior.");
@@ -240,11 +240,13 @@ test("updates a planned ticket after spec confirmation and retries interrupted p
     assert.match(await readFile(join(failure, "PLAN.md"), "utf8"), /Initial plan/);
     await page.getByText("The plan needs to be updated for the confirmed specification.", { exact: true }).waitFor();
     await screenshot("003-plan-retry-available");
-    await page.getByRole("button", { name: "Update plan", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Update plan", exact: true }).click();
     await page.getByRole("button", { name: "Authorize and run" }).click();
     await page.getByText("Plan ready", { exact: true }).waitFor();
     assert.match(await readFile(join(failure, "PLAN.md"), "utf8"), /spec_digest: [a-f0-9]{64}/);
-    await page.getByRole("button", { name: "Update plan", exact: true }).waitFor({ state: "detached" });
+    await page.getByRole("dialog").getByRole("button", { name: "Update plan", exact: true }).waitFor({ state: "detached" });
+    await lane(page, "To Do").getByRole("article").filter({ hasText: "Reminder" })
+      .getByRole("button", { name: "Implement all phases", exact: true }).waitFor();
   }, await peerEnvironment(t), "003-spec-plan-reconciliation");
 });
 
@@ -343,6 +345,115 @@ test("downloads an offline explanation with diagrams, source excerpts, and revis
     await page.getByRole("button", { name: "Regenerate explanation" }).waitFor();
     await screenshot("006-explanation-outdated");
   }, await peerEnvironment(t), "006-explain-plan");
+});
+
+test("resumes reviewed preparation and requires a second card approval to publish", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  const ticket = await createTicket(change, "2.todo", "004-resume", "Receipt checks");
+  await writePlannedDocuments(ticket);
+  const unconfirmed = await createTicket(change, "2.todo", "001-unconfirmed", "Unconfirmed behaviors");
+  await writeFile(join(unconfirmed, "PLAN.md"), "# Implementation Plan\n\nSend receipts.");
+  await writeFile(join(unconfirmed, "PLAN-BRIEF.md"), "# Plan Brief\n\nSend receipts.");
+  commitWorkflowFixture(repository);
+  const env = await peerEnvironment(t);
+  const commands = async () => (await readFile(env.WF_TEST_CALLS, "utf8")).split("\n").filter(Boolean)
+    .map(line => JSON.parse(line)).filter(record => record.event === "execute").map(record => record.action.command);
+
+  await withBoard(repository, async (page, screenshot) => {
+    await link(page, "Tickets").click();
+    const card = (stage, title) => lane(page, stage).getByRole("article").filter({ hasText: title });
+    await card("To Do", "Unconfirmed behaviors").getByRole("button", { name: "Generate spec" }).waitFor();
+    await card("To Do", "Receipt checks").getByRole("button", { name: "Implement all phases" }).click();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await page.getByText("Implementation was interrupted.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await card("In Progress", "Receipt checks").getByRole("button", { name: "Resume implementation" }).waitFor();
+    await screenshot("008-resume-implementation");
+    await card("In Progress", "Receipt checks").getByRole("button", { name: "Resume implementation" }).click();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await page.getByText("Ready for PR", { exact: true }).waitFor();
+    assert.deepEqual(await commands(), ["prepare-pr", "prepare-pr"]);
+    await card("In Progress", "Receipt checks").getByRole("button", { name: "Create PR" }).waitFor();
+    await screenshot("008-ready-for-pr");
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+
+    await card("In Progress", "Receipt checks").getByRole("button", { name: "Create PR" }).click();
+    await page.getByText("Target branch main", { exact: true }).waitFor();
+    await page.getByText(/^Reviewed commit [a-f0-9]{40}$/).waitFor();
+    await page.getByText(/^Commit range [a-f0-9]{40}\.\.[a-f0-9]{40}$/).waitFor();
+    await screenshot("009-publication-preview");
+    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: "Approve and create PR" }).waitFor({ state: "detached" });
+    assert.deepEqual(await commands(), ["prepare-pr", "prepare-pr"]);
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await card("In Progress", "Receipt checks").getByRole("button", { name: "Create PR" }).click();
+    await page.getByRole("button", { name: "Approve and create PR" }).click();
+    await page.getByText("Publication was interrupted after the PR was recorded.", { exact: true }).waitFor();
+    await screenshot("009-publication-retry");
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await card("In Progress", "Receipt checks").getByRole("button", { name: "Create PR" }).click();
+    await page.getByRole("button", { name: "Approve and create PR" }).click();
+    await page.getByText("PR published", { exact: true }).waitFor();
+    await card("Done", "Receipt checks").waitFor();
+    assert.deepEqual(await commands(), ["prepare-pr", "prepare-pr", "publish-pr", "publish-pr"]);
+    const calls = (await readFile(env.WF_TEST_CALLS, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+    assert.equal(calls.filter(call => call.event === "fixture-pr-created").length, 1);
+    assert.match(await readFile(join(change, "4.done", "004-resume", "TO-PR.md"), "utf8"), /target_branch: main/);
+    await screenshot("009-published-ticket");
+  }, env, "008-009-prepare-and-publish");
+});
+
+test("completes verified local work and reopens a ticket with a recorded reason", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  const ticket = await createTicket(change, "3.in-progress", "001-receipts", "Receipts");
+  const blocked = await createTicket(change, "3.in-progress", "002-local-unverified", "Unverified work");
+  for (const item of [ticket, blocked]) {
+    await writePlannedDocuments(item);
+    await writeFile(join(item, "PROGRESS.md"), "# Progress\n\nVerification status is recorded.");
+  }
+  const env = await peerEnvironment(t);
+
+  await withBoard(repository, async (page, screenshot) => {
+    await link(page, "Tickets").click();
+    const card = (stage, title) => lane(page, stage).getByRole("article").filter({ hasText: title });
+    async function complete(title) {
+      const item = card("In Progress", title);
+      await item.getByLabel("More ticket actions").click();
+      await item.getByRole("button", { name: "Mark Done without PR" }).click();
+      await page.getByRole("button", { name: "Authorize and run" }).click();
+    }
+    await complete("Unverified work");
+    await page.getByText("Completion requires successful verification evidence.", { exact: true }).waitFor();
+    await card("In Progress", "Unverified work").waitFor();
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await complete("Receipts");
+    await page.getByText("Ticket marked Done", { exact: true }).waitFor();
+    const done = card("Done", "Receipts");
+    await done.waitFor();
+    assert.match(await readFile(join(change, "STATUS.md"), "utf8"), /001-receipts — Done/);
+    await screenshot("010-local-completed");
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await done.getByRole("button", { name: "Reopen", exact: true }).click();
+    assert.equal(await done.getByRole("button", { name: "Reopen ticket" }).isEnabled(), false);
+    await done.getByRole("button", { name: "Cancel" }).click();
+    await done.getByRole("button", { name: "Reopen", exact: true }).click();
+    await done.getByLabel("Reason for reopening").fill("Handle a receipt retry after a mailbox outage.");
+    await screenshot("010-reopen-reason");
+    await done.getByRole("button", { name: "Reopen ticket" }).click();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await page.getByText("Ticket reopened", { exact: true }).waitFor();
+    await card("In Progress", "Receipts").waitFor();
+    const progress = await readFile(join(change, "3.in-progress", "001-receipts", "PROGRESS.md"), "utf8");
+    assert.match(progress, /Completed - 2026-11-26[\s\S]+Reopened - 2026-11-26[\s\S]+Handle a receipt retry after a mailbox outage\./);
+    assert.match(await readFile(join(change, "STATUS.md"), "utf8"), /001-receipts — In Progress/);
+    assert.doesNotMatch(await readFile(env.WF_TEST_CALLS, "utf8"), /"command":"publish-pr"/);
+    await screenshot("010-ticket-reopened");
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await card("In Progress", "Receipts").getByRole("link", { name: "Parent change SHOP-8" }).click();
+    await card("In Progress", "Receipts").waitFor();
+  }, env, "010-local-completion-and-reopen");
 });
 
 test("launches from the invoking repository and shows an empty board", async t => {
@@ -571,10 +682,10 @@ test("uses the bottom composer from ticket details, mentions repository files, a
   const env = await peerEnvironment(t);
   const change = await createChange(repo, "SHOP-8-checkout", "Checkout");
   const ticket = await createTicket(change, "2.todo", "001-receipts", "Receipts");
-  for (const name of ["SPEC.md", "PLAN.md", "PLAN-BRIEF.md"]) await writeFile(join(ticket, name), "# Receipts\n\n" + name);
+  await writePlannedDocuments(ticket);
   commitWorkflowFixture(repo);
   await writeFile(join(repo, "orders.js"), "export const orders = [];");
-  await withBoard(repo, async page => {
+  await withBoard(repo, async (page, screenshot) => {
     await link(page, "Tickets").click();
     await link(page, "001 Receipts").click();
     const dock = page.getByRole("region", { name: "Codex chat" });
@@ -620,13 +731,13 @@ test("uses the bottom composer from ticket details, mentions repository files, a
     await dock.getByText("Declined", { exact: true }).waitFor();
     await input.fill("Propose the PR");
     await dock.getByRole("button", { name: "Send message" }).click();
-    const prGroup = singleCallGroups.filter({ hasText: "wf_to_pr · completed" });
+    const prGroup = singleCallGroups.filter({ hasText: "wf_prepare_pr · completed" });
     const expandPr = prGroup.getByRole("button", { name: "Expand tool calls", expanded: false });
     await expandPr.waitFor();
     await argumentsAndResult.waitFor();
     await expandPr.click();
     await collapseStatus.click();
-    await prGroup.getByText("wf_to_pr · completed", { exact: true }).waitFor();
+    await prGroup.getByText("wf_prepare_pr · completed", { exact: true }).waitFor();
     await argumentsAndResult.waitFor({ state: "hidden" });
 
     await page.reload();
@@ -634,18 +745,23 @@ test("uses the bottom composer from ticket details, mentions repository files, a
     await expandStatus.waitFor();
     await expandPr.waitFor();
     await dock.getByRole("button", { name: "Authorize and run" }).click();
+    await dock.getByText("Ready for PR", { exact: true }).waitFor();
+    await dock.getByText("Target branch main", { exact: true }).waitFor();
+    assert.equal(await dock.getByText("PR published", { exact: true }).count(), 0);
+    await screenshot("009-chat-publication-preview");
+    await dock.getByRole("button", { name: "Approve and create PR" }).click();
     await dock.getByText("PR published", { exact: true }).waitFor();
     assert.equal(await dock.getByRole("link", { name: "https://example.test/pull/17" }).getAttribute("href"), "https://example.test/pull/17");
     await dock.getByText("Turn diff", { exact: true }).click();
     await dock.getByText("+export const calendar = true;", { exact: true }).waitFor();
-    const workflowGroup = dock.getByRole("group", { name: "tool calls (2)", exact: true }).filter({ hasText: "Running wf to-pr " });
+    const workflowGroup = dock.getByRole("group", { name: "tool calls (2)", exact: true }).filter({ hasText: "Running wf prepare-pr " });
     await workflowGroup.getByText("tool calls (2)", { exact: true }).waitFor();
     await workflowGroup.getByRole("button", { name: "Expand tool calls" }).click();
     await workflowGroup.getByText("Command · completed", { exact: true }).click();
     await workflowGroup.getByText(/Checks passed/).waitFor();
     assert.equal(await workflowGroup.locator("details[open]").count(), 1);
     assert.equal(await workflowGroup.locator("details:not([open])").count(), 1);
-  }, env);
+  }, env, "009-chat-approval");
   await withBoard(repo, async page => {
     await page.getByRole("button", { name: "Show or hide saved chats" }).click();
     await page.getByText("Declined", { exact: true }).waitFor();

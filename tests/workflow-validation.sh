@@ -328,6 +328,61 @@ push_result: success
 # Autonomous Ticket-to-PR Run
 EOF
 
+PREPARED="$CHANGE/3.in-progress/006-prepared"
+for document in TICKET SPEC PLAN PLAN-BRIEF PROGRESS REVIEWS; do
+  write_document "$PREPARED/$document.md"
+done
+
+write_prepared_checkpoint() {
+  local reviewed="$1"
+  local push="$2"
+  local state="${3:-ready-for-pr}"
+  local completed="${4:-no}"
+  local kind="${5:-ready}"
+  cat > "$PREPARED/TO-PR.md" <<EOF
+---
+created: $TODAY
+updated: $TODAY
+state: $state
+spec_identity: spec-sha
+plan_identity: plan-sha
+baseline_head: baseline-sha
+baseline_branch: feature/prepared
+baseline_paths_fingerprint: paths-sha
+reviewed_head: $reviewed
+active_phase: 0
+completed_phases: 1
+phase_attempts: 1
+review_cycle: 1
+delivery_kind: $kind
+completion_recorded: $completed
+runtime_limitation_recorded: no
+push_result: $push
+---
+# Reviewed checkpoint
+EOF
+}
+
+reviewed_commit=0123456789012345678901234567890123456789
+write_prepared_checkpoint "$reviewed_commit" none
+"$VALIDATOR" "$REPO" >/dev/null
+write_prepared_checkpoint missing none
+expect_failure 'ready-for-pr requires a full reviewed_head commit'
+write_prepared_checkpoint "$reviewed_commit" success
+expect_failure 'ready-for-pr requires reviewed preparation before publication'
+write_prepared_checkpoint "$reviewed_commit" none
+mv "$PREPARED" "$CHANGE/4.done/006-prepared"
+expect_failure 'ready-for-pr requires 3.in-progress ticket'
+mv "$CHANGE/4.done/006-prepared" "$PREPARED"
+"$VALIDATOR" "$REPO" >/dev/null
+write_prepared_checkpoint "$reviewed_commit" none completed-locally yes none
+expect_failure 'completed-locally requires recorded completion in 4.done'
+mv "$PREPARED" "$CHANGE/4.done/006-prepared"
+"$VALIDATOR" "$REPO" >/dev/null
+mv "$CHANGE/4.done/006-prepared" "$PREPARED"
+write_prepared_checkpoint "$reviewed_commit" none reopened no none
+"$VALIDATOR" "$REPO" >/dev/null
+
 ARCHIVE="$ARCHIVE_ROOT/$TODAY-PROJ-789-auth"
 write_archive_summary "$ARCHIVE/SUMMARY.md" 'PROJ-789-auth' "$TODAY" 'completed'
 "$VALIDATOR" "$REPO" >/dev/null

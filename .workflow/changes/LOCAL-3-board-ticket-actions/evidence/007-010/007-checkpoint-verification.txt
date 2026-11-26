@@ -1,0 +1,11 @@
+Workflow contract and metadata checks
+Skill structure and distribution contracts passed.
+Workflow metadata validation scenarios passed.
+Disposable Git worktree recipes passed.
+All automated checks passed.
+
+Native Codex workspace-write test
+A local commit succeeded with the disposable Git metadata root writable and direct network access disabled.
+ada6d7f test: verify local preparation permissions
+ receipt.txt | 1 +
+ 1 file changed, 1 insertion(+)

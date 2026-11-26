@@ -7,11 +7,15 @@ export const cardActions = {
   plan: { title: "Generate plan", reason: "Generate the implementation plan and plan brief." },
   specify: { title: "Generate spec", reason: "Confirm the displayed behavior specification." },
   "plan-review": { title: "Review plan", reason: "Review the plan and brief. The review can update both documents." },
-  "explain-plan": { title: "Explain plan", reason: "Generate an offline explanation of the current plan." }
+  "explain-plan": { title: "Explain plan", reason: "Generate an offline explanation of the current plan." },
+  "prepare-pr": { title: "Implement all phases", reason: "Implement, verify, and review the work locally before publication." },
+  "publish-pr": { title: "Create PR", reason: "Publish the reviewed commit using the approved source and target." },
+  complete: { title: "Mark Done without PR", reason: "Check completion evidence and mark the work Done locally." },
+  reopen: { title: "Reopen", reason: "Record the reopening reason and return the ticket to In Progress." }
 } as const;
 
 export type CardAction = keyof typeof cardActions;
-export type WorkflowCommand = "status" | "to-pr" | CardAction;
+export type WorkflowCommand = "status" | CardAction;
 
 export interface WorkflowAction extends BoardSelection {
   id: string;
@@ -24,6 +28,10 @@ export interface WorkflowAction extends BoardSelection {
   remote?: string;
   destinations?: string[];
   head?: string;
+  targetBranch?: string;
+  targetHead?: string;
+  commitRange?: string;
+  offerPublication?: boolean;
   specIdentity?: string;
   specDigest?: string;
   planIdentity?: string;
@@ -31,6 +39,7 @@ export interface WorkflowAction extends BoardSelection {
   spec?: string;
   brief?: string;
   reviews?: string;
+  progressBefore?: string;
 }
 
 export interface ChatEntry {

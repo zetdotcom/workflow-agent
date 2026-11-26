@@ -73,6 +73,10 @@ require_text "$SKILL/references/to-pr.md" 'complete acceptance flow with `playwr
 require_text "$SKILL/references/to-pr.md" 'does not stop implementation or pull-request creation'
 require_text "$SKILL/references/to-pr.md" 'only draft delivery'
 require_text "$SKILL/references/to-pr.md" 'unresolved observed browser failure blocks pull'
+require_text "$SKILL/references/to-pr.md" 'Terminal `wf to-pr` runs preparation and publication end to end'
+require_text "$SKILL/references/to-pr.md" 'ready-for-pr -> delivery'
+require_text "$SKILL/references/to-pr.md" 'verify the approved spec'
+require_text "$SKILL/SKILL.md" 'authorized `prepare-pr` or `publish-pr` action'
 require_text "$SKILL/references/to-pr-template.md" 'browser_verification: not-applicable'
 for surface in "$ROOT/README.md" "$ROOT/llms.txt" "$ROOT/index.html" "$ROOT/presentation.html"; do
   require_text "$surface" 'wf to-pr'

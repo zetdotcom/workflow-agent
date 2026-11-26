@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { parse } from "yaml";
-import { prepareAction, RepositoryFiles } from "./chat-files.js";
+import { prepareAction, RepositoryFiles, repositoryGit, ticketJournal } from "./chat-files.js";
 import { cardActions, ChatError, displayText, message, object, type CardAction, type ChatEntry, type HostPrompt, type WorkflowAction } from "./chat-model.js";
 import { ChatStore } from "./chat-store.js";
 import { runCodex } from "./codex.js";
@@ -9,6 +9,7 @@ import { commentSections, contextPath } from "./model.js";
 import { readBoard } from "./repository.js";
 import { specification, specReply } from "./specification.js";
 import { explanationInput, explanationReply, explanationRevision, explanationVersion, readExplanation, renderExplanation } from "./explanation.js";
+import { journalMatches, reviewedCheckpoint } from "./pr-journal.js";
 
 function field(value: unknown, name: string, max = 1024) {
   if (typeof value !== "string" || !value.trim() || value.length > max) throw new ChatError(400, "Invalid " + name + ".");
@@ -22,7 +23,10 @@ const actionInstructions: Record<Exclude<WorkflowAction["command"], "explain-pla
   plan: "Run wf plan for the selected ticket. Create or update PLAN.md and PLAN-BRIEF.md together. When specDigest is provided, record it unquoted as spec_digest in PLAN.md frontmatter and map all behavior scenarios and protected behaviors to verification. Move a successfully planned Draft ticket to To Do and update STATUS.md. A To Do ticket stays in To Do.",
   specify: "The user confirmed the full approvedSpec displayed in the board. Run wf specify for the selected ticket using this confirmation. Save the exact approved Markdown body with workflow date metadata. Preserve the ticket stage and run the workflow validator.",
   "plan-review": "Run wf plan-review for the selected ticket. Record the verdict. If the workflow calls for revisions, update both plan files and report the edits.",
-  "to-pr": "The user authorizes implementation through PR publication after all required checks pass. Proceed through delivery without a second publication confirmation. If a required check fails or cannot be verified, stop before publication and report the blocker. Honor all repository and host policies."
+  complete: "Run wf complete locally. Enforce the normal readiness and verification requirements and report any blocker. Record local completion in the progress log, journal if present, and STATUS.md, then move the ticket to Done. This action authorizes local completion only.",
+  reopen: "Use the explicit reopening path in wf complete for the selected Done ticket. Append a dated reopening entry with the exact supplied reason. Update the delivery journal if present and STATUS.md, then move the ticket to In Progress.",
+  "prepare-pr": "Load the wf to-pr reference and execute preparation only. Implement, verify, and independently review the approved spec and plan. Store state ready-for-pr and the exact reviewed_head in TO-PR.md after verification. Keep the ticket in In Progress. This action does not authorize a push, remote publication, or pull request creation.",
+  "publish-pr": "Load the wf to-pr reference and execute publication only. The user separately approved the reviewed commit, source branch, target branch, commit range, and remote. Revalidate these against Git and the journal including the remote target's current identity. Reuse a recorded PR on retry. Preserve reviewed_head and record publication_remote, target_branch and target_head in TO-PR.md before recording delivery. Stop if any approved input differs. Do not rerun implementation or review."
 };
 
 function actionInput(action: WorkflowAction) {
@@ -31,6 +35,7 @@ function actionInput(action: WorkflowAction) {
     "Run the installed wf skill for this authorized invocation.",
     JSON.stringify({ command: action.command, change: action.change, ticket: action.ticket, stage: action.stage, branch: action.branch,
       remote: action.remote, reason: action.reason, approvedHead: action.head, specIdentity: action.specIdentity, specDigest: action.specDigest, planIdentity: action.planIdentity,
+      targetBranch: action.targetBranch, targetHead: action.targetHead, commitRange: action.commitRange,
       approvedSpec: action.command === "specify" ? action.spec : undefined }),
     actionInstructions[action.command]
   ].join("\n");
@@ -38,13 +43,17 @@ function actionInput(action: WorkflowAction) {
 
 function specInput(draft: WorkflowAction, feedback?: string, files: string[] = []) {
   return [
-    "Use find_files and read_file to inspect the ticket, its change context, and relevant implementation. Draft the full SPEC.md Markdown body without frontmatter. Use sections User Stories, Scenarios with named Given/When/Then scenarios, and any applicable Protected Behaviors and Out of Scope. Keep the observable behavior within the ticket's scope. Use no secrets. Return the Markdown in the markdown JSON field.",
+    "Use find_files and read_file to inspect the ticket, its change context, and relevant implementation. Draft the full SPEC.md Markdown body without frontmatter. Use level-two User Story headings, level-three Scenario headings with Given/When/Then steps, and any applicable Protected Behaviors and Out of Scope sections. Keep observable behavior within the ticket's scope. Use no secrets. Return the Markdown in the markdown JSON field.",
     JSON.stringify({ ticketPath: draft.directory + "/TICKET.md", currentDraft: draft.spec, feedback, files })
   ].join("\n");
 }
 
 async function verifyAction(files: RepositoryFiles, action: WorkflowAction) {
-  const current = await prepareAction(files, action.command, action.change, action.ticket ?? "", action.reason, action.remote);
+  if (action.command !== "status" && !Object.hasOwn(cardActions, action.command)) {
+    throw new ChatError(409, "This workflow approval expired. Request a new action from the ticket.");
+  }
+  const current = await prepareAction(files, action.command, action.change, action.ticket ?? "", action.reason, action.remote, action.targetBranch)
+    .catch(cause => { throw new ChatError(409, "The workflow inputs changed. " + message(cause)); });
   if (current.fingerprint !== action.fingerprint) throw new ChatError(409, "The workflow inputs changed. Ask Codex to prepare a fresh proposal.");
 }
 
@@ -62,19 +71,36 @@ async function deliveryReceipt(files: RepositoryFiles, action: WorkflowAction) {
   const change = changes.find(item => item.id === action.change);
   const ticket = change?.tickets.find(item => item.id === action.ticket);
   if (change && ticket?.stage === "Done" && ticket.documents.some(doc => doc.label === "PR delivery")) {
-    const path = contextPath(change, ticket).replace(/TICKET\.md$/, "TO-PR.md");
-    const journal = await readFile(await files.file(path), "utf8");
-    const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(journal);
-    const metadata = object(header && parse(header[1], { schema: "failsafe" }));
+    const path = contextPath(change, ticket);
+    const metadata = await ticketJournal(files, path.slice(0, path.lastIndexOf("/")));
     const link = metadata.pr_url;
     const url = typeof link === "string" && /^https?:\/\//i.test(link) && displayText(link) === link && URL.canParse(link) ? new URL(link) : undefined;
-    const sameInputs = metadata.spec_identity === action.specIdentity && metadata.plan_identity === action.planIdentity && metadata.baseline_branch === action.branch;
-    const phasesFinished = metadata.active_phase === "0" && /^[1-9]\d*$/.test(String(metadata.completed_phases));
-    const delivered = metadata.state === "delivered-to-review" && metadata.delivery_kind === "ready" &&
-      metadata.runtime_limitation_recorded === "no" && metadata.push_result === "success" && metadata.completion_recorded === "yes";
-    if (sameInputs && phasesFinished && delivered && url && !url.username && !url.password) return url.href;
+    const sameWork = journalMatches(metadata, action) && metadata.reviewed_head === action.head &&
+      metadata.target_branch === action.targetBranch && metadata.target_head === action.targetHead && metadata.publication_remote === action.remote;
+    const delivered = metadata.state === "delivered-to-review" && reviewedCheckpoint(metadata) &&
+      metadata.push_result === "success" && metadata.completion_recorded === "yes";
+    if (sameWork && delivered && url && !url.username && !url.password) return url.href;
   }
   throw new Error("PR delivery is unconfirmed. Inspect the run activity and the ticket delivery journal before resuming.");
+}
+
+async function preparationReceipt(files: RepositoryFiles, action: WorkflowAction) {
+  const { changes } = await readBoard(files.root);
+  const change = changes.find(item => item.id === action.change);
+  const ticket = change?.tickets.find(item => item.id === action.ticket);
+  if (change && ticket?.stage === "In Progress" && ticket.runState === "ready-for-pr") {
+    const path = contextPath(change, ticket);
+    const directory = path.slice(0, path.lastIndexOf("/"));
+    const [metadata, head, branch, identities] = await Promise.all([
+      ticketJournal(files, directory), repositoryGit(files.root, ["rev-parse", "--verify", "HEAD"]),
+      repositoryGit(files.root, ["branch", "--show-current"]),
+      repositoryGit(files.root, ["hash-object", "--", directory + "/SPEC.md", directory + "/PLAN.md"])
+    ]);
+    if (reviewedCheckpoint(metadata) && journalMatches(metadata, action) && metadata.reviewed_head === head &&
+      metadata.completion_recorded === "no" && metadata.push_result === "none" && branch === action.branch &&
+      identities.split(/\s+/).join(" ") === action.specIdentity + " " + action.planIdentity) return head;
+  }
+  throw new Error("Preparation did not record verified work ready for a PR. See the run activity and delivery journal.");
 }
 
 export class BoardChats {
@@ -141,7 +167,8 @@ export class BoardChats {
     const command = request.command as CardAction;
     const change = field(request.change, "change");
     const ticket = field(request.ticket, "ticket");
-    const proposal = await prepareAction(this.files, command, change, ticket, cardActions[command].reason);
+    const reason = command === "reopen" ? field(request.reason, "reopening reason", 1000) : cardActions[command].reason;
+    const proposal = await prepareAction(this.files, command, change, ticket, reason);
     if (proposal.change !== change || proposal.ticket !== ticket) throw new ChatError(409, "The selected ticket is no longer on the board.");
     const id = this.store.create();
     const run = this.store.edit(id, (state, emit) => {
@@ -229,10 +256,12 @@ export class BoardChats {
               if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new ChatError(400, "Invalid file offset.");
               return this.files.read(field(args.path, "file", 4096), offset);
             }
-            if (draft || (name !== "wf_status" && name !== "wf_to_pr")) throw new Error("Unknown project tool " + name);
-            const proposal = await prepareAction(this.files, name === "wf_status" ? "status" : "to-pr",
+            if (draft || !["wf_status", "wf_prepare_pr", "wf_publish_pr"].includes(name)) throw new Error("Unknown project tool " + name);
+            const command = name === "wf_status" ? "status" : name === "wf_prepare_pr" ? "prepare-pr" : "publish-pr";
+            const proposal = await prepareAction(this.files, command,
               field(args.change, "change"), args.ticket ? field(args.ticket, "ticket") : "", field(args.reason, "action explanation"),
-              args.remote ? field(args.remote, "remote") : undefined);
+              args.remote ? field(args.remote, "remote") : undefined, args.targetBranch ? field(args.targetBranch, "target branch") : undefined);
+            if (command === "prepare-pr" && args.offerPublication === true) proposal.offerPublication = true;
             stop.signal.throwIfAborted();
             this.store.edit(id, (state, emit) => {
               if (state.run?.id !== run || state.proposal) throw new Error("Only one workflow action can be proposed at a time.");
@@ -277,14 +306,45 @@ export class BoardChats {
           });
         }
         if (action) {
-          if (action.command === "to-pr") {
+          if (action.command === "publish-pr") {
             const url = await deliveryReceipt(this.files, action);
             outcome = "Published pull request: " + url;
             entry({ id: "outcome", kind: "notice", title: "PR published", text: url, url });
+          } else if (action.command === "prepare-pr") {
+            const head = await preparationReceipt(this.files, action);
+            outcome = "Ready for PR at " + head;
+            entry({ id: "outcome", kind: "notice", title: "Ready for PR", text: "Reviewed commit " + head });
+            if (action.offerPublication) {
+              try {
+                const proposal = await prepareAction(this.files, "publish-pr", action.change, action.ticket!, cardActions["publish-pr"].reason, action.remote, action.targetBranch);
+                stop.signal.throwIfAborted();
+                this.store.edit(id, (state, emit) => {
+                  state.proposal = proposal;
+                  emit({ id: proposal.id, kind: "decision", title: "Proposed " + label(proposal), text: proposal.reason });
+                });
+              } catch (cause) {
+                entry({ id: "publish-blocker", kind: "error", title: "Create PR needs attention", text: message(cause) });
+              }
+            }
           } else if (action.command === "plan") {
             await completedPlan(this.files, action);
             outcome = reply;
             entry({ id: "outcome", kind: "notice", title: "Plan ready", text: label(action) });
+          } else if (action.command === "complete" || action.command === "reopen") {
+            const board = await readBoard(this.files.root);
+            const ticket = board.changes.find(item => item.id === action.change)?.tickets.find(item => item.id === action.ticket);
+            const progress = ticket?.documents.find(doc => doc.label === "Progress")?.markdown;
+            const complete = action.command === "complete";
+            const expectedStage = complete ? "Done" : "In Progress";
+            if (ticket?.stage !== expectedStage || !progress || progress === action.progressBefore ||
+              (complete ? !/^### Completed\b/m.test(progress) : !progress.includes(action.reason))) {
+              throw new Error("The workflow did not record the requested ticket transition.");
+            }
+            if (ticket.runState && ticket.runState !== (complete ? "completed-locally" : "reopened")) {
+              throw new Error("The workflow did not reconcile the existing delivery journal.");
+            }
+            outcome = reply;
+            entry({ id: "outcome", kind: "notice", title: complete ? "Ticket marked Done" : "Ticket reopened", text: label(action) });
           } else if (action.command === "specify" || action.command === "plan-review") {
             const board = await readBoard(this.files.root);
             const ticket = board.changes.find(item => item.id === action.change)?.tickets.find(item => item.id === action.ticket);

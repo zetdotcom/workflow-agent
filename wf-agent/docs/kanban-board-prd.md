@@ -27,11 +27,15 @@ The Changes / Tickets toggle beside the board heading switches to a board of ind
 
 The board updates automatically when local workflow files change. Moving a ticket moves its card to the updated stage and keeps its details open.
 
+Ticket cards offer actions for the current workflow stage in both views. The primary button shows the next action, with secondary actions in the three-dot menu. The workflow changes the ticket folder after the required checks, and the board reflects that change. In Progress work can be completed locally when eligible. Reopening a Done ticket records a reason.
+
 ## Change and ticket details
 
 Opening a change card shows a board of its tickets. The heading shows the change ID and title, with a Back to changes link and a Change details action for the full goal and status. A change without tickets displays an empty board with a “No tickets yet” message.
 
 Opening a ticket shows its goal, scope, and delivery criteria. The spec, plan, progress log, and reviews each have an expandable section when the corresponding file exists. Closing the panel returns to the board it was opened from. Each board view has its own URL and survives a refresh.
+
+Developers can draft and confirm a spec, generate or review a plan, and leave persistent comments on sections of either document. Confirming changed behaviors automatically reconciles an existing plan and brief. The plan explanation is a standalone HTML file with paired diagrams, source excerpts, proposed code, and review pointers.
 
 ## Archive
 
@@ -45,7 +49,7 @@ A developer can leave the board open beside their terminal, see a change advance
 
 The bottom-centered composer opens a board-owned local Codex conversation. A developer can start another chat explicitly and revisit saved chats. The `@` picker searches repository files and prioritizes the current board selection. The agent uses named project tools for file lookup, discussion, workflow status, and PR delivery.
 
-A workflow preview identifies the resolved change, ticket, and reason. A `to-pr` preview also identifies the branch and the exact specification and plan under review. Authorizing a run includes PR publication when its required checks pass. The activity history records the actual tool calls, public summaries, file diffs, errors, and delivery evidence.
+A workflow preview identifies the resolved change, ticket, and reason. Preparation previews the approved specification and plan. Card actions and board chat ask for separate publication approval after preparation, showing the reviewed commit, target branch, and commit range. Terminal `wf to-pr` runs preparation and publication in one invocation. The activity history records the actual tool calls, public summaries, file diffs, errors, and delivery evidence.
 
 ## Supported platforms
 

@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { parse } from "yaml";
 import { stageFolders, stages, type ArchivedChange, type Board, type Change, type Document, type Stage, type Ticket } from "./model.js";
 import { planCoversSpec } from "./specification.js";
+import { prJournal, reviewedCheckpoint } from "./pr-journal.js";
 
 const documents = [
   ["SPEC.md", "Specification"], ["PLAN-BRIEF.md", "Plan brief"], ["PLAN.md", "Plan"],
@@ -82,17 +83,24 @@ async function ticket(path: string, id: string, stage: Stage): Promise<Ticket> {
   const { body } = (await markdown(join(path, "TICKET.md")))!;
   const available: Document[] = [];
   let plannedSpec: string | undefined;
+  let runState: string | undefined;
+  let readyToPublish = false;
   for (const [file, label] of documents) {
     const doc = await markdown(join(path, file), true);
     if (doc) available.push({ label, markdown: doc.body, revision: file === "SPEC.md" || file === "PLAN.md" ? documentDigest(doc.body) : undefined });
     if (file === "PLAN.md") plannedSpec = doc?.header?.match(/^spec_digest: ([a-f0-9]{64})$/m)?.[1];
+    if (file === "TO-PR.md") {
+      const journal = prJournal(doc?.header);
+      if (typeof journal.state === "string") runState = journal.state;
+      readyToPublish = ["ready-for-pr", "delivery", "blocked"].includes(runState ?? "") && reviewedCheckpoint(journal);
+    }
   }
   const spec = available.find(doc => doc.label === "Specification");
   const plan = available.find(doc => doc.label === "Plan");
   const planNeedsUpdate = Boolean(spec && plan && (plannedSpec !== documentDigest(spec.markdown) || !planCoversSpec(plan.markdown, spec.markdown)));
   return {
     id, title: title(body, id).replace(/^\d+\s+[—–-]\s+/, ""), stage, ...ticketFields(body),
-    documents: [{ label: "Full ticket", markdown: body }, ...available], planNeedsUpdate
+    documents: [{ label: "Full ticket", markdown: body }, ...available], planNeedsUpdate, runState, readyToPublish
   };
 }
 

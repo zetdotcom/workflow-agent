@@ -41,6 +41,8 @@ export interface Ticket {
   criteria: string;
   documents: Document[];
   planNeedsUpdate?: boolean;
+  runState?: string;
+  readyToPublish?: boolean;
 }
 
 export interface Change {

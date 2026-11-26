@@ -10,15 +10,21 @@ export const specReply: StructuredReply = {
 };
 
 export function scenarioHeadings(markdown: string) {
-  const scenarios = markdown.split(/^## /m).find(section => /^Scenarios[ \t]*\r?\n/i.test(section));
-  return [...(scenarios ?? "").matchAll(/^###[ \t]+(.+?)\s*$/gm)].map(heading => heading[1]);
+  return markdown.split(/^(?=#{1,3}[ \t])/m).flatMap(section => {
+    const scenario = /^###[ \t]+([^\n]+)\n([\s\S]+)$/.exec(section);
+    if (!scenario || !/\bgiven\b[\s\S]*\bwhen\b[\s\S]*\bthen\b/i.test(scenario[2])) return [];
+    return [scenario[1].trim()];
+  });
 }
 
 export function planCoversSpec(plan: string, spec: string) {
   const scenarios = scenarioHeadings(spec);
+  const protectedSection = spec.split(/^## /m).find(section => /^Protected Behaviors[ \t]*\n/i.test(section)) ?? "";
+  const protectedBehaviors = [...protectedSection.matchAll(/^[-*][ \t]+(.+)$/gm)].map(item => item[1]);
+  const key = (value: string) => value.trim().replace(/^Scenario:[ \t]*/i, "").replace(/\\\|/g, "|");
   const mapping = plan.split(/^## /m).find(section => /^Specification Verification[ \t]*\n/i.test(section)) ?? "";
-  const rows = mapping.split("\n").filter(line => line.trim().startsWith("|")).map(line => line.split("|").slice(1, -1).map(cell => cell.trim()));
-  return scenarios.length > 0 && scenarios.every(heading => rows.some(row => row[0] === heading && row[1] && row[2]));
+  const rows = mapping.split("\n").filter(line => line.trim().startsWith("|")).map(line => line.split(/(?<!\\)\|/).slice(1, -1).map(cell => cell.trim()));
+  return scenarios.length > 0 && [...scenarios, ...protectedBehaviors].every(heading => rows.some(row => key(row[0] ?? "") === key(heading) && row[1] && row[2]));
 }
 
 export function specification(input: string) {

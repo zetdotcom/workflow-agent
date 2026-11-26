@@ -3,6 +3,14 @@
 Execute one human-approved, planned ticket through fresh-agent implementation,
 verification, independent review, and pull-request delivery.
 
+## Invocation and approval
+
+Terminal `wf to-pr` runs preparation and publication end to end under the
+invocation's approval. Resume at the last validated checkpoint. The board
+authorizes each step separately. An authorized `prepare-pr` board action ends
+at `ready-for-pr`. An authorized `publish-pr` board action starts from that
+checkpoint or a recorded delivery attempt and executes delivery only.
+
 ## Prerequisites And Preflight
 
 1. Resolve exactly one ticket with `TICKET.md`, `SPEC.md`, `PLAN.md`, and
@@ -11,8 +19,11 @@ verification, independent review, and pull-request delivery.
 2. Verify dependencies and the latest plan review. A blocked review, missing
    planning file, changed approved input, or incomplete dependency stops before
    production changes and names the corrective `wf` command.
-3. Require host capabilities `fresh-agent-dispatch` and
-   `pull-request-create`. Missing capability stops with exactly
+3. Require host capability `fresh-agent-dispatch` for preparation and
+   `pull-request-create` for publication. For a new terminal run check both
+   before changes. A preparation-only action does not use the publisher. A
+   publication-only action uses completed preparation evidence without
+   dispatching implementation or review agents. Missing capability stops with exactly
    `to-pr prerequisite unavailable: <capability>`. Never fall back to the
    current session, guess a CLI, remote, or target branch.
 4. Detect whether the approved ticket changes a browser-runnable surface. If
@@ -42,7 +53,7 @@ and delivery metadata. `SPEC.md` remains the behavioral source of truth and
 
 The journal uses these states:
 `preflight`, `phase-N`, `final-verification`, `review`, `review-repair`,
-`delivery`, `blocked`, and `delivered-to-review`.
+`ready-for-pr`, `delivery`, `blocked`, and `delivered-to-review`.
 
 `delivered-to-review` means a pull request exists and completion metadata has
 been validated. It does not claim remote CI success, merge, deployment, or
@@ -54,8 +65,9 @@ The coordinator persists the journal before and after every state transition.
 The legal path is:
 
 ```text
-preflight -> phase-1 -> ... -> final-verification -> review -> delivery
+preflight -> phase-1 -> ... -> final-verification -> review -> ready-for-pr
 review -> review-repair -> final-verification
+ready-for-pr -> delivery
 delivery -> delivered-to-review
 any active state -> blocked
 ```
@@ -137,10 +149,28 @@ append-only repair commits, followed by full verification and one fresh
 re-review. Remaining required findings block delivery. Optional findings do
 not expand scope and are listed in the pull request body.
 
+## Reviewed Checkpoint
+
+After verification and review, record `state: ready-for-pr`, the full current
+Git commit as `reviewed_head`, `active_phase: 0`, the completed phase count,
+and the verification and review receipts. Record `delivery_kind: ready`, or
+`draft` with the explicit runtime limitation required for draft delivery.
+Keep the ticket in In Progress, with `push_result: none` and
+`completion_recorded: no`. Run the metadata validator. Finish the authorized
+board preparation action here. Terminal `wf to-pr` continues to publication.
+
 ## Delivery And Recovery
 
-Before delivery, verify the current branch and configured remote without
-guessing either value. Perform a normal non-force push only. Preserve any
+Before delivery, reread the durable checkpoint and verify the approved spec
+and plan identities, source branch, and exact `reviewed_head` against Git.
+Resolve the remote and target branch without guessing. A board invocation
+must match its approved source, target, commit range, and remote. Record
+`publication_remote`, `target_branch`, and the target's full commit as
+`target_head` in the journal. Record the
+transition to `delivery` before contacting the publisher. Block on changed
+inputs with the exact corrective action. A resumed publication uses the
+reviewed commit and any recorded PR, and does not repeat preparation.
+Perform a normal non-force push only. Preserve any
 repository pull-request template and include purpose, phase commits,
 verification evidence, baseline limitations, runtime limitations, optional
 findings, and remaining human checks.
