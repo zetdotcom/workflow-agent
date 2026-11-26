@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { parse } from "yaml";
 import { prepareAction, RepositoryFiles } from "./chat-files.js";
-import { ChatError, displayText, message, object, type ChatEntry, type HostPrompt, type WorkflowAction } from "./chat-model.js";
+import { cardActions, ChatError, displayText, message, object, type CardAction, type ChatEntry, type HostPrompt, type WorkflowAction } from "./chat-model.js";
 import { ChatStore } from "./chat-store.js";
 import { runCodex } from "./codex.js";
 import { contextPath } from "./model.js";
 import { readBoard } from "./repository.js";
+import { specification, specReply } from "./specification.js";
 
 function field(value: unknown, name: string, max = 1024) {
   if (typeof value !== "string" || !value.trim() || value.length > max) throw new ChatError(400, "Invalid " + name + ".");
@@ -18,8 +19,17 @@ const label = (action: WorkflowAction) => ["wf", action.command, action.change, 
 const actionInstructions: Record<WorkflowAction["command"], string> = {
   status: "Follow the status reference, including active STATUS.md reconciliation when needed.",
   plan: "Run wf plan for the selected Draft ticket. Follow the planning workflow to create PLAN.md and PLAN-BRIEF.md, move the ticket to To Do, and update STATUS.md. Leave it in Draft if planning is blocked.",
+  specify: "The user confirmed the full approvedSpec displayed in the board. Run wf specify for the selected ticket using this confirmation. Save the exact approved Markdown body with workflow date metadata. Preserve the ticket stage and run the workflow validator.",
+  "plan-review": "Run wf plan-review for the selected ticket. Record the verdict. If the workflow calls for revisions, update both plan files and report the edits.",
   "to-pr": "The user authorizes implementation through PR publication after all required checks pass. Proceed through delivery without a second publication confirmation. If a required check fails or cannot be verified, stop before publication and report the blocker. Honor all repository and host policies."
 };
+
+function specInput(draft: WorkflowAction, feedback?: string, files: string[] = []) {
+  return [
+    "Use find_files and read_file to inspect the ticket, its change context, and relevant implementation. Draft the full SPEC.md Markdown body without frontmatter. Use sections User Stories, Scenarios with named Given/When/Then scenarios, and any applicable Protected Behaviors and Out of Scope. Keep the observable behavior within the ticket's scope. Use no secrets. Return the Markdown in the markdown JSON field.",
+    JSON.stringify({ ticketPath: draft.directory + "/TICKET.md", currentDraft: draft.spec, feedback, files })
+  ].join("\n");
+}
 
 async function verifyAction(files: RepositoryFiles, action: WorkflowAction) {
   const current = await prepareAction(files, action.command, action.change, action.ticket ?? "", action.reason, action.remote);
@@ -60,17 +70,20 @@ export class BoardChats {
   async create(body: Record<string, unknown>) {
     if (body.action === undefined) return this.store.create();
     const request = object(body.action);
-    if (request.command !== "plan") throw new ChatError(400, "Unknown ticket action.");
+    if (typeof request.command !== "string" || !Object.hasOwn(cardActions, request.command)) throw new ChatError(400, "Unknown ticket action.");
+    const command = request.command as CardAction;
     const change = field(request.change, "change");
     const ticket = field(request.ticket, "ticket");
-    const proposal = await prepareAction(this.files, request.command, change, ticket, "Generate the implementation plan and plan brief.");
+    const proposal = await prepareAction(this.files, command, change, ticket, cardActions[command].reason);
     if (proposal.change !== change || proposal.ticket !== ticket) throw new ChatError(409, "The selected ticket is no longer on the board.");
     const id = this.store.create();
-    this.store.edit(id, (state, emit) => {
-      state.title = "Generate plan · " + ticket;
+    const run = this.store.edit(id, (state, emit) => {
+      state.title = cardActions[command].title + " · " + ticket;
+      if (command === "specify") return this.store.claim(state, false);
       state.proposal = proposal;
       emit({ id: proposal.id, kind: "decision", title: "Proposed " + label(proposal), text: proposal.reason });
     });
+    if (run) this.launch(id, run, undefined, specInput(proposal), undefined, proposal);
     return id;
   }
 
@@ -85,17 +98,19 @@ export class BoardChats {
     const start = this.store.edit(id, (state, emit) => {
       const run = this.store.claim(state, false);
       if (!state.thread && state.title === "New chat") state.title = displayText(text).slice(0, 80);
-      if (state.proposal) {
+      const draft = state.proposal?.command === "specify" ? state.proposal : undefined;
+      if (state.proposal && !draft) {
         emit({ id: randomUUID(), kind: "notice", title: "Previous proposal closed", text: label(state.proposal) });
         delete state.proposal;
       }
       emit({ id: run, kind: "user", title: "You", text: [text, ...paths.map(path => "@" + path)].join("\n") });
-      return { run, thread: state.thread, lastOutcome: state.lastOutcome };
+      return { run, thread: state.thread, lastOutcome: state.lastOutcome, draft };
     });
     const input = [text, target && "Current board selection: " + JSON.stringify(target),
       paths.length > 0 && "User-selected repository files: " + JSON.stringify(paths),
       start.lastOutcome && "Latest authorized workflow result: " + start.lastOutcome].filter(Boolean).join("\n\n");
-    this.launch(id, start.run, start.thread, input);
+    if (start.draft) this.launch(id, start.run, undefined, specInput(start.draft, text, paths), undefined, start.draft);
+    else this.launch(id, start.run, start.thread, input);
   }
 
   async decide(id: string, body: Record<string, unknown>) {
@@ -112,14 +127,15 @@ export class BoardChats {
     });
     if (run) {
       const input = ["Run the installed wf skill for this authorized invocation.",
-        JSON.stringify({ command: proposed.command, change: proposed.change, ticket: proposed.ticket, branch: proposed.branch,
-          remote: proposed.remote, approvedHead: proposed.head, specIdentity: proposed.specIdentity, planIdentity: proposed.planIdentity }),
+        JSON.stringify({ command: proposed.command, change: proposed.change, ticket: proposed.ticket, stage: proposed.stage, branch: proposed.branch,
+          remote: proposed.remote, approvedHead: proposed.head, specIdentity: proposed.specIdentity, planIdentity: proposed.planIdentity,
+          approvedSpec: proposed.command === "specify" ? proposed.spec : undefined }),
         actionInstructions[proposed.command]].join("\n");
       this.launch(id, run, undefined, input, proposed);
     }
   }
 
-  private launch(id: string, run: string, thread: string | undefined, input: string, action?: WorkflowAction) {
+  private launch(id: string, run: string, thread: string | undefined, input: string, action?: WorkflowAction, draft?: WorkflowAction) {
     const stop = new AbortController();
     const entry = (value: ChatEntry) => this.store.edit(id, (state, emit) => {
       if (state.run?.id === run) emit({ ...value, id: run + "/" + value.id });
@@ -130,11 +146,15 @@ export class BoardChats {
       try {
         if (this.closing) throw new Error("Board is shutting down.");
         const reply = await runCodex(this.files.root, thread, input, action, {
-          beforeTurn: async () => { if (action) await verifyAction(this.files, action); },
+          beforeTurn: async () => {
+            const target = action ?? draft;
+            if (target) await verifyAction(this.files, target);
+          },
           thread: threadId => {
             this.store.edit(id, (state, emit) => {
-              if (!action) state.thread = threadId;
-              else emit({ id: run, kind: "tool", title: "Running " + label(action), text: "Codex workflow thread " + threadId });
+              if (!action && !draft) state.thread = threadId;
+              else if (draft) emit({ id: run, kind: "tool", title: "Drafting specification", text: "Codex workflow thread " + threadId });
+              else if (action) emit({ id: run, kind: "tool", title: "Running " + label(action), text: "Codex workflow thread " + threadId });
             });
           },
           entry,
@@ -148,7 +168,7 @@ export class BoardChats {
               if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new ChatError(400, "Invalid file offset.");
               return this.files.read(field(args.path, "file", 4096), offset);
             }
-            if (name !== "wf_status" && name !== "wf_to_pr") throw new Error("Unknown project tool " + name);
+            if (draft || (name !== "wf_status" && name !== "wf_to_pr")) throw new Error("Unknown project tool " + name);
             const proposal = await prepareAction(this.files, name === "wf_status" ? "status" : "to-pr",
               field(args.change, "change"), args.ticket ? field(args.ticket, "ticket") : "", field(args.reason, "action explanation"),
               args.remote ? field(args.remote, "remote") : undefined);
@@ -175,7 +195,16 @@ export class BoardChats {
               this.replies.delete(prompt.id);
             });
           }
-        }, stop.signal);
+        }, stop.signal, draft ? specReply : undefined);
+        if (draft) {
+          const spec = specification(reply);
+          await verifyAction(this.files, draft);
+          stop.signal.throwIfAborted();
+          this.store.edit(id, (state, emit) => {
+            state.proposal = { ...draft, id: randomUUID(), spec };
+            emit({ id: state.proposal.id, kind: "notice", title: "Specification draft ready", text: "Review the full draft. Send feedback to revise it or confirm it to save." });
+          });
+        }
         if (action) {
           if (action.command === "to-pr") {
             const url = await deliveryReceipt(this.files, action);
@@ -189,6 +218,24 @@ export class BoardChats {
             }
             outcome = reply;
             entry({ id: "outcome", kind: "notice", title: "Plan ready", text: label(action) });
+          } else if (action.command === "specify" || action.command === "plan-review") {
+            const board = await readBoard(this.files.root);
+            const ticket = board.changes.find(item => item.id === action.change)?.tickets.find(item => item.id === action.ticket);
+            const document = (label: string) => displayText(ticket?.documents.find(doc => doc.label === label)?.markdown ?? "");
+            if (action.command === "specify") {
+              if (ticket?.stage !== action.stage || document("Specification") !== action.spec) {
+                throw new Error("The workflow did not save the confirmed specification.");
+              }
+              entry({ id: "outcome", kind: "notice", title: "Specification saved", text: label(action) });
+            } else {
+              const reviews = document("Reviews");
+              const latest = reviews.split(/^###\s+Plan Review\b/im).at(-1);
+              const verdict = latest?.match(/\*\*Verdict:\*\*\s*(approved|needs-changes|blocked)\b/i)?.[1];
+              if (!verdict || reviews === action.reviews) throw new Error("The workflow did not record a new plan review verdict.");
+              const edited = [document("Plan") !== action.plan && "PLAN.md", document("Plan brief") !== action.brief && "PLAN-BRIEF.md"].filter(Boolean);
+              entry({ id: "outcome", kind: "notice", title: "Plan review · " + verdict, text: edited.length ? "Updated " + edited.join(" and ") + ". Open the revised documents in ticket details." : "See Reviews in ticket details." });
+            }
+            outcome = reply;
           } else {
             outcome = reply;
             entry({ id: "outcome", kind: "notice", title: "Status response", text: label(action) });
@@ -203,7 +250,7 @@ export class BoardChats {
         this.store.edit(id, state => {
           if (state.run?.id !== run) return;
           if (action) state.lastOutcome = displayText(label(action) + "\n" + outcome).slice(0, 12000);
-          if (failed) delete state.proposal;
+          if (failed && !draft) delete state.proposal;
           delete state.run;
           delete state.prompt;
         });

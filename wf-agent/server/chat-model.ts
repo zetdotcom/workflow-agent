@@ -3,7 +3,14 @@ export interface BoardSelection {
   ticket?: string;
 }
 
-export type WorkflowCommand = "status" | "plan" | "to-pr";
+export const cardActions = {
+  plan: { title: "Generate plan", reason: "Generate the implementation plan and plan brief." },
+  specify: { title: "Generate spec", reason: "Confirm the displayed behavior specification." },
+  "plan-review": { title: "Review plan", reason: "Review the plan and brief. The review can update both documents." }
+} as const;
+
+export type CardAction = keyof typeof cardActions;
+export type WorkflowCommand = "status" | "to-pr" | CardAction;
 
 export interface WorkflowAction extends BoardSelection {
   id: string;
@@ -20,6 +27,8 @@ export interface WorkflowAction extends BoardSelection {
   planIdentity?: string;
   plan?: string;
   spec?: string;
+  brief?: string;
+  reviews?: string;
 }
 
 export interface ChatEntry {

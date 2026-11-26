@@ -161,10 +161,21 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
     action.branch = branch;
     action.head = head;
     hash.update(JSON.stringify([branch, head, remote, urls, reviews, action.specIdentity, action.planIdentity]));
-  } else if (command === "plan") {
-    if (stage !== "Draft") throw new ChatError(422, "Generate plan requires a Draft ticket.");
+  } else if (command !== "status") {
+    if (command !== "plan-review" && stage !== "Draft") throw new ChatError(422, "Choose a Draft ticket for this action.");
+    if (command === "plan-review" && stage !== "To Do") throw new ChatError(422, "Review plan requires a To Do ticket.");
     const inputs = [document, contextPath(change)];
-    if (ticket?.documents.some(item => item.label === "Specification")) inputs.push(directory + "/SPEC.md");
+    const currentSpec = ticket?.documents.find(item => item.label === "Specification");
+    if (currentSpec) inputs.push(directory + "/SPEC.md");
+    if (command === "specify") action.spec = currentSpec?.markdown;
+    if (command === "plan-review") {
+      inputs.push(directory + "/PLAN.md", directory + "/PLAN-BRIEF.md");
+      action.plan = displayText(ticket?.documents.find(item => item.label === "Plan")?.markdown ?? "");
+      action.brief = displayText(ticket?.documents.find(item => item.label === "Plan brief")?.markdown ?? "");
+      action.reviews = displayText(ticket?.documents.find(item => item.label === "Reviews")?.markdown ?? "");
+      if (!action.plan || !action.brief) throw new ChatError(422, "Generate a plan and plan brief before requesting a review.");
+      if (action.reviews) inputs.push(directory + "/REVIEWS.md");
+    }
     for (const path of inputs) hash.update(path).update("\0").update(await readFile(await files.file(path)));
   } else {
     await files.file(document);

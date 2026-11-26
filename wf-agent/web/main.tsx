@@ -4,7 +4,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { contextPath, stages, type Board, type Change, type Document, type Stage, type Ticket } from "../server/model";
 import { api, ChatDock } from "./chat";
-import type { WorkflowCommand } from "../server/chat-model";
+import type { CardAction } from "../server/chat-model";
 import { RichText } from "./rich-text";
 import "./style.css";
 
@@ -72,7 +72,7 @@ function ChangeCard({ change }: { change: Change }) {
 
 type PanelLinkHandler = React.MouseEventHandler<HTMLAnchorElement>;
 
-type TicketAction = (command: WorkflowCommand, changeId: string, ticketId: string) => void;
+type TicketAction = (command: CardAction, changeId: string, ticketId: string) => void;
 
 function TicketCard({ change, ticket, scoped, openPanel, runAction, actionPending }: {
   change: Change; ticket: Ticket; scoped: boolean; openPanel: PanelLinkHandler; runAction: TicketAction; actionPending: boolean;
@@ -90,6 +90,14 @@ function TicketCard({ change, ticket, scoped, openPanel, runAction, actionPendin
       </a>
       {ticket.stage === "Draft" && <button type="button" className="ticket-action" disabled={actionPending}
         onClick={() => runAction("plan", change.id, ticket.id)}>Generate plan</button>}
+      {ticket.stage === "Draft" && <details className="ticket-action-menu">
+        <summary aria-label="More ticket actions">⋯</summary>
+        <button type="button" className="ticket-action" disabled={actionPending}
+          onClick={event => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            runAction("specify", change.id, ticket.id);
+          }}>Generate spec</button>
+      </details>}
     </div>
   </article>;
 }
@@ -235,8 +243,16 @@ function App() {
       <StageLabel stage={ticket.stage} />
       {([["Goal", ticket.goal], ["Scope", ticket.scope], ["Delivery criteria", ticket.criteria]] as const).map(([label, value]) =>
         value && <section key={label}><h3>{label}</h3><RichText text={value} /></section>)}
-      <section><h3>Documents</h3>{ticket.documents.map(doc =>
-        <TicketDocument key={doc.label} document={doc} />)}</section>
+      <section><h3>Documents</h3>
+        <div className="ticket-document-actions">
+          {ticket.stage === "Draft" && <button className="ticket-action" type="button" disabled={actionPending}
+            onClick={() => runAction("specify", change.id, ticket.id)}>Generate spec</button>}
+          {ticket.stage === "To Do" && ["Plan", "Plan brief"].every(label => ticket.documents.some(doc => doc.label === label)) &&
+            <button className="ticket-action" type="button" disabled={actionPending}
+              onClick={() => runAction("plan-review", change.id, ticket.id)}>Review plan</button>}
+        </div>
+        {ticket.documents.map(doc => <TicketDocument key={doc.label} document={doc} />)}
+      </section>
     </Panel>}
     {record && <Panel chatHost={setChatHost} key={hash} title={record.title} id={changeKey(record.id)} close={archivePath}>
       <p className="archive-meta">{record.date} · {record.outcome}</p>

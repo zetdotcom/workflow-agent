@@ -41,6 +41,22 @@ async function turn(params, turnId) {
         await rename(dir, join(root, "2.todo", action.ticket));
         text = "The implementation plan is ready.";
       }
+    } else if (action.command === "specify") {
+      const folder = action.stage === "To Do" ? "2.todo" : "1.draft";
+      const dir = join(cwd, ".workflow", "changes", action.change, folder, action.ticket);
+      await writeFile(join(dir, "SPEC.md"), "---\ncreated: 2026-11-26\nupdated: 2026-11-26\n---\n\n" + action.approvedSpec + "\n");
+      text = "The confirmed specification is saved.";
+    } else if (action.command === "plan-review") {
+      const dir = join(cwd, ".workflow", "changes", action.change, "2.todo", action.ticket);
+      if (action.ticket === "002-review-blocked") {
+        text = "Confirm the payment provider contract before implementing.";
+        await writeFile(join(dir, "REVIEWS.md"), "# Reviews\n\n### Plan Review — 2026-11-26\n\n**Verdict:** blocked\n\n" + text);
+      } else {
+        await writeFile(join(dir, "PLAN.md"), "# Implementation Plan\n\nVerify the receipt date.");
+        await writeFile(join(dir, "PLAN-BRIEF.md"), "# Plan Brief\n\nInclude the receipt date.");
+        await writeFile(join(dir, "REVIEWS.md"), "# Reviews\n\n### Plan Review — 2026-11-26\n\n**Verdict:** needs-changes\n");
+        text = "The plan and brief have been revised.";
+      }
     } else if (action.command === "to-pr") {
       const refused = action.ticket === "002-fails";
       notify("item/completed", { ...base, item: { type: "commandExecution", id: "check", command: "npm test", status: refused ? "failed" : "completed", aggregatedOutput: refused ? "Check failed" : "Checks passed", exitCode: refused ? 1 : 0 } });
@@ -64,6 +80,11 @@ async function turn(params, turnId) {
       await record({ event: "hostPermission", decision: decision.decision });
       text = "Status has been checked.";
     }
+  } else if (params.outputSchema?.properties?.markdown) {
+    const draft = JSON.parse(input.split("\n")[1]);
+    const scenario = draft.feedback ? "Delivery reminder" : "Receipt delivery";
+    text = JSON.stringify({ markdown: "# Receipt behavior\n\n## User Stories\n\nA buyer receives a receipt.\n\n## Scenarios\n\n### " + scenario +
+      "\n\nGiven a paid order, when the receipt is ready, then email it to the buyer." });
   } else if (input.startsWith("Propose") || input.startsWith("Status")) {
     const tool = input.startsWith("Status") ? "wf_status" : "wf_to_pr";
     const ticket = input.startsWith("Propose failure") ? "002" : input.startsWith("Propose unverified") ? "003" : "001";

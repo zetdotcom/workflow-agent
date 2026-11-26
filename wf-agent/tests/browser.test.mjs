@@ -109,6 +109,7 @@ test("generates a plan from either ticket view and keeps failures in Draft", asy
     await card("To Do", "Receipts").waitFor();
     assert.match(await readFile(join(change, "STATUS.md"), "utf8"), /001 Receipts — To Do/);
     await screenshot("001-plan-generated");
+    await page.getByRole("button", { name: "Collapse chat" }).click();
     await link(page, "001 Receipts").click();
     const details = page.getByRole("dialog", { name: "Receipts" });
     await details.getByText("Plan brief", { exact: true }).click();
@@ -126,6 +127,75 @@ test("generates a plan from either ticket view and keeps failures in Draft", asy
     await card("Draft", "Missing inputs").waitFor();
     await screenshot("001-plan-blocked");
   }, env, "001-generate-plan");
+});
+
+test("revises and confirms a full behavior spec and discards declined drafts", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  const ticket = await createTicket(change, "1.draft", "001-receipts", "Receipts");
+
+  await withBoard(repository, async (page, screenshot) => {
+    await link(page, "Tickets").click();
+    await link(page, "001 Receipts").click();
+    const details = page.getByRole("dialog", { name: "Receipts" });
+    await details.getByRole("button", { name: "Generate spec" }).click();
+    await page.getByRole("heading", { name: "Receipt delivery" }).waitFor();
+    await assert.rejects(readFile(join(ticket, "SPEC.md")), { code: "ENOENT" });
+    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: "Confirm specification" }).waitFor({ state: "detached" });
+    await assert.rejects(readFile(join(ticket, "SPEC.md")), { code: "ENOENT" });
+
+    await details.getByRole("button", { name: "Generate spec" }).click();
+    await page.getByRole("heading", { name: "Receipt delivery" }).waitFor();
+    const input = page.getByRole("textbox", { name: "Message Codex" });
+    await input.fill("Include a delivery reminder.");
+    await input.press("Enter");
+    await page.getByRole("heading", { name: "Delivery reminder" }).waitFor();
+    await screenshot("002-spec-confirmation");
+    await page.getByRole("button", { name: "Confirm specification", exact: true }).click();
+    await page.getByText("Specification saved", { exact: true }).waitFor();
+    assert.match(await readFile(join(ticket, "SPEC.md"), "utf8"), /### Delivery reminder/);
+    await details.getByText("Specification", { exact: true }).click();
+    await details.getByRole("heading", { name: "Delivery reminder" }).waitFor();
+    await details.getByText("Draft", { exact: true }).waitFor();
+    await screenshot("002-saved-spec");
+  }, await peerEnvironment(t), "002-confirm-spec");
+});
+
+test("reviews a To Do plan and displays its verdict and revised documents", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  const ticket = await createTicket(change, "2.todo", "001-receipts", "Receipts");
+  await writeFile(join(ticket, "PLAN.md"), "# Implementation Plan\n\nEmail receipts.");
+  await writeFile(join(ticket, "PLAN-BRIEF.md"), "# Plan Brief\n\nDeliver receipts.");
+  const blocked = await createTicket(change, "2.todo", "002-review-blocked", "Payment provider");
+  await writeFile(join(blocked, "PLAN.md"), "# Implementation Plan\n\nValidate payment provider.");
+  await writeFile(join(blocked, "PLAN-BRIEF.md"), "# Plan Brief\n\nPayment provider contract.");
+
+  await withBoard(repository, async (page, screenshot) => {
+    await link(page, "Tickets").click();
+    await link(page, "001 Receipts").click();
+    const details = page.getByRole("dialog", { name: "Receipts" });
+    await details.getByRole("button", { name: "Review plan" }).click();
+    await page.getByText("Review the plan and brief. The review can update both documents.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await page.getByText("Plan review · needs-changes", { exact: true }).waitFor();
+    await page.getByText("Updated PLAN.md and PLAN-BRIEF.md. Open the revised documents in ticket details.", { exact: true }).waitFor();
+    await details.getByText("Plan", { exact: true }).click();
+    await details.getByText("Verify the receipt date.", { exact: true }).waitFor();
+    await details.getByText("Plan brief", { exact: true }).click();
+    await details.getByText("Include the receipt date.", { exact: true }).waitFor();
+    await screenshot("004-plan-review");
+    await page.getByRole("button", { name: "Collapse chat" }).click();
+    await closeDetails(page);
+    await link(page, "002 Payment provider").click();
+    await page.getByRole("button", { name: "Review plan" }).click();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await page.getByText("Plan review · blocked", { exact: true }).waitFor();
+    await page.getByText("Confirm the payment provider contract before implementing.", { exact: true }).waitFor();
+    assert.match(await readFile(join(blocked, "PLAN.md"), "utf8"), /Validate payment provider/);
+    await screenshot("004-review-blocked");
+  }, await peerEnvironment(t), "004-plan-review");
 });
 
 test("launches from the invoking repository and shows an empty board", async t => {

@@ -188,7 +188,12 @@ async function hostRequest(method: string, p: Fields, ask: Callbacks["prompt"]) 
   throw new Error("Unsupported Codex request: " + method);
 }
 
-export async function runCodex(repository: string, thread: string | undefined, input: string, action: WorkflowAction | undefined, callbacks: Callbacks, signal: AbortSignal) {
+export interface StructuredReply {
+  instructions: string;
+  schema: object;
+}
+
+export async function runCodex(repository: string, thread: string | undefined, input: string, action: WorkflowAction | undefined, callbacks: Callbacks, signal: AbortSignal, structured?: StructuredReply) {
   let root = "";
   let turnId = "";
   const earlyCompletions = new Map<string, Fields>();
@@ -197,6 +202,10 @@ export async function runCodex(repository: string, thread: string | undefined, i
   let promptQueue = Promise.resolve();
   const ended = Promise.withResolvers<void>();
   function capture(owner: string, turn: string, item: Fields, completed: boolean) {
+    if (structured && item.type === "agentMessage") {
+      if (completed && owner === root) fullReply = string(item.text);
+      return;
+    }
     if (item.type === "collabAgentToolCall" && item.tool === "spawnAgent" && Array.isArray(item.receiverThreadIds)) {
       item.receiverThreadIds.forEach(id => { if (typeof id === "string" && id !== root) children.add(id); });
     }
@@ -271,8 +280,8 @@ export async function runCodex(repository: string, thread: string | undefined, i
       const config = object((await rpc.call("config/read", { cwd: repository })).config);
       const overrides: Fields = { "features.apps": false, "features.plugins": false, "features.hooks": false, "features.shell_tool": false, "features.unified_exec": false, web_search: "disabled" };
       for (const name of Object.keys(object(config.mcp_servers))) overrides["mcp_servers." + name + ".enabled"] = false;
-      Object.assign(params, { developerInstructions: boardInstructions, sandbox: "read-only", approvalPolicy: "never", config: overrides });
-      if (!thread) params.dynamicTools = tools;
+      Object.assign(params, { developerInstructions: structured?.instructions ?? boardInstructions, sandbox: "read-only", approvalPolicy: "never", config: overrides });
+      if (!thread) params.dynamicTools = structured ? tools.filter(tool => tool.name === "find_files" || tool.name === "read_file") : tools;
     }
     const response = thread ? await rpc.call("thread/resume", { ...params, threadId: thread, excludeTurns: true }) : await rpc.call("thread/start", params);
     root = string(object(response.thread).id);
@@ -280,7 +289,7 @@ export async function runCodex(repository: string, thread: string | undefined, i
     callbacks.thread(root);
     await callbacks.beforeTurn();
     signal.throwIfAborted();
-    const started = await rpc.call("turn/start", { threadId: root, input: inputs });
+    const started = await rpc.call("turn/start", { threadId: root, input: inputs, ...(structured && { outputSchema: structured.schema }) });
     turnId = string(object(started.turn).id);
     if (!turnId) throw new Error("Codex did not return a turn ID.");
     const completed = earlyCompletions.get(turnId);

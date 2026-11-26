@@ -205,18 +205,21 @@ export function ChatDock({ host, revision, selectedPath, selection, actionChat }
       }}>
         {current && <Transcript key={current.id} entries={current.entries} />}
         {current?.running && <p className="chat-working">Codex is working…</p>}
-        {proposal && <div className="chat-approval"><strong>Authorize workflow</strong>
+        {proposal && <div className="chat-approval"><strong>{proposal.command === "specify" ? "Confirm specification draft" : "Authorize workflow"}</strong>
           <code>{["wf", proposal.command, proposal.change, proposal.ticket].filter(Boolean).join(" ")}</code>
           <p>{proposal.reason}</p><small>{proposal.stage} · {proposal.directory}</small>
           {proposal.branch && <small>Branch {proposal.branch} · {proposal.head?.slice(0, 9)}</small>}
           {proposal.remote && <small>Publish to {proposal.remote} · {proposal.destinations?.join(", ")}</small>}
-          {proposal.spec && <details><summary>Specification</summary><RichText text={proposal.spec} /></details>}
+          {proposal.command === "specify" && proposal.spec && <RichText text={proposal.spec} />}
+          {proposal.command !== "specify" && proposal.spec && <details><summary>Specification</summary><RichText text={proposal.spec} /></details>}
           {proposal.plan && <details><summary>Implementation plan</summary><RichText text={proposal.plan} /></details>}
           {proposal.command === "to-pr" && <p>Includes implementation, verification, review, and PR publication when checks pass.</p>}
           {proposal.command === "status" && <p>Includes repairing the change’s status file if it is out of date.</p>}
           {proposal.command === "plan" && <p>Successful planning moves the ticket to To Do.</p>}
           <div className="chat-actions"><button type="button" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: false })}>Decline</button>
-            <button type="button" className="primary" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: true })}>Authorize and run</button></div>
+            <button type="button" className="primary" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: true })}>
+              {proposal.command === "specify" ? "Confirm specification" : "Authorize and run"}
+            </button></div>
         </div>}
         {current?.prompt && <Permission key={current.prompt.id} prompt={current.prompt} disabled={busy}
           respond={(approve, answers) => command("permission", { id: current.prompt!.id, approve, answers })} />}
