@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { contextPath, stages, type Board, type Change, type Document, type Stage, type Ticket } from "../server/model";
-import { ChatDock } from "./chat";
+import { api, ChatDock } from "./chat";
+import type { WorkflowCommand } from "../server/chat-model";
 import { RichText } from "./rich-text";
 import "./style.css";
 
@@ -71,8 +72,10 @@ function ChangeCard({ change }: { change: Change }) {
 
 type PanelLinkHandler = React.MouseEventHandler<HTMLAnchorElement>;
 
-function TicketCard({ change, ticket, scoped, openPanel }: {
-  change: Change; ticket: Ticket; scoped: boolean; openPanel: PanelLinkHandler;
+type TicketAction = (command: WorkflowCommand, changeId: string, ticketId: string) => void;
+
+function TicketCard({ change, ticket, scoped, openPanel, runAction, actionPending }: {
+  change: Change; ticket: Ticket; scoped: boolean; openPanel: PanelLinkHandler; runAction: TicketAction; actionPending: boolean;
 }) {
   const parent = changePath(change.id);
   const ticketBase = scoped ? parent + "/tickets" : ticketsPath + "/" + encodeURIComponent(change.id);
@@ -81,9 +84,13 @@ function TicketCard({ change, ticket, scoped, openPanel }: {
       <code>{ticketKey(ticket.id)}</code>
       {ticket.title}
     </a></h3>
-    <a className="parent-link" href={parent} aria-label={"Parent change " + changeKey(change.id)}>
-      <code>{changeKey(change.id)}</code>
-    </a>
+    <div className="ticket-card-footer">
+      <a className="parent-link" href={parent} aria-label={"Parent change " + changeKey(change.id)}>
+        <code>{changeKey(change.id)}</code>
+      </a>
+      {ticket.stage === "Draft" && <button type="button" className="ticket-action" disabled={actionPending}
+        onClick={() => runAction("plan", change.id, ticket.id)}>Generate plan</button>}
+    </div>
   </article>;
 }
 
@@ -129,6 +136,9 @@ function App() {
   const { board, error, online, chatRevision } = useBoard();
   const [chatHost, setChatHost] = useState<HTMLDivElement | null>(null);
   const [hash, setHash] = useState(location.hash);
+  const [actionChat, setActionChat] = useState<string>();
+  const [actionError, setActionError] = useState("");
+  const [actionPending, setActionPending] = useState(false);
   useEffect(() => {
     const update = () => setHash(location.hash);
     window.addEventListener("hashchange", update);
@@ -156,6 +166,16 @@ function App() {
     history.pushState({ panelFrom: location.hash }, "", event.currentTarget.href);
     setHash(location.hash);
   }
+
+  const runAction: TicketAction = (command, change, ticket) => {
+    if (actionPending) return;
+    setActionPending(true);
+    setActionError("");
+    void api<{ id: string }>("chats", { action: { command, change, ticket } })
+      .then(response => setActionChat(response.id))
+      .catch(cause => setActionError(cause instanceof Error ? cause.message : "Could not start the ticket action."))
+      .finally(() => setActionPending(false));
+  };
 
   useEffect(() => {
     document.title = title + (board ? " · " + board.repository : "") + " · wf-agent";
@@ -186,6 +206,7 @@ function App() {
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      {actionError && <p className="error" role="alert">{actionError}</p>}
       {!board && !error && <p>Reading workflow…</p>}
       {board && !archive && !showTickets && <Lanes items={board.changes} emptyLabel="No changes"
         renderCard={item => <ChangeCard key={item.id} change={item} />} />}
@@ -194,7 +215,7 @@ function App() {
         {ticketId && !ticket && <p className="board-message">This ticket is no longer on the board.</p>}
         <Lanes items={ticketCards} emptyLabel="No tickets"
           renderCard={item => <TicketCard key={JSON.stringify([item.change.id, item.ticket.id])}
-            change={item.change} ticket={item.ticket} scoped={scoped} openPanel={openPanel} />} />
+            change={item.change} ticket={item.ticket} scoped={scoped} openPanel={openPanel} runAction={runAction} actionPending={actionPending} />} />
       </>}
       {board && scoped && !change && <p className="board-message">This change is no longer on the board.</p>}
       {board && archive && <section className="archive-list" aria-label="Archived changes">
@@ -221,7 +242,7 @@ function App() {
       <p className="archive-meta">{record.date} · {record.outcome}</p>
       <RichText text={record.summary.replace(/^# [^\n]+\n?/, "")} />
     </Panel>}
-    {board && <ChatDock host={chatHost} revision={chatRevision}
+    {board && <ChatDock host={chatHost} revision={chatRevision} actionChat={actionChat}
       selectedPath={change ? contextPath(change, ticket || undefined) : record ? ".workflow/archive/" + record.folder + "/SUMMARY.md" : ""}
       selection={change ? { change: change.id, ticket: ticket ? ticket.id : undefined } : record ? { change: "archived " + record.folder } : undefined} />}
   </>;

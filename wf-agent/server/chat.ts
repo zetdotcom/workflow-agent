@@ -15,6 +15,12 @@ function field(value: unknown, name: string, max = 1024) {
 
 const label = (action: WorkflowAction) => ["wf", action.command, action.change, action.ticket].filter(Boolean).join(" ");
 
+const actionInstructions: Record<WorkflowAction["command"], string> = {
+  status: "Follow the status reference, including active STATUS.md reconciliation when needed.",
+  plan: "Run wf plan for the selected Draft ticket. Follow the planning workflow to create PLAN.md and PLAN-BRIEF.md, move the ticket to To Do, and update STATUS.md. Leave it in Draft if planning is blocked.",
+  "to-pr": "The user authorizes implementation through PR publication after all required checks pass. Proceed through delivery without a second publication confirmation. If a required check fails or cannot be verified, stop before publication and report the blocker. Honor all repository and host policies."
+};
+
 async function verifyAction(files: RepositoryFiles, action: WorkflowAction) {
   const current = await prepareAction(files, action.command, action.change, action.ticket ?? "", action.reason, action.remote);
   if (current.fingerprint !== action.fingerprint) throw new ChatError(409, "The workflow inputs changed. Ask Codex to prepare a fresh proposal.");
@@ -49,6 +55,23 @@ export class BoardChats {
   constructor(repository: string, changed: (id: string) => void) {
     this.files = new RepositoryFiles(repository);
     this.store = new ChatStore(repository, changed);
+  }
+
+  async create(body: Record<string, unknown>) {
+    if (body.action === undefined) return this.store.create();
+    const request = object(body.action);
+    if (request.command !== "plan") throw new ChatError(400, "Unknown ticket action.");
+    const change = field(request.change, "change");
+    const ticket = field(request.ticket, "ticket");
+    const proposal = await prepareAction(this.files, request.command, change, ticket, "Generate the implementation plan and plan brief.");
+    if (proposal.change !== change || proposal.ticket !== ticket) throw new ChatError(409, "The selected ticket is no longer on the board.");
+    const id = this.store.create();
+    this.store.edit(id, (state, emit) => {
+      state.title = "Generate plan · " + ticket;
+      state.proposal = proposal;
+      emit({ id: proposal.id, kind: "decision", title: "Proposed " + label(proposal), text: proposal.reason });
+    });
+    return id;
   }
 
   async send(id: string, body: Record<string, unknown>) {
@@ -91,7 +114,7 @@ export class BoardChats {
       const input = ["Run the installed wf skill for this authorized invocation.",
         JSON.stringify({ command: proposed.command, change: proposed.change, ticket: proposed.ticket, branch: proposed.branch,
           remote: proposed.remote, approvedHead: proposed.head, specIdentity: proposed.specIdentity, planIdentity: proposed.planIdentity }),
-        proposed.command === "to-pr" ? "The user authorizes implementation through PR publication after all required checks pass. Proceed through delivery without a second publication confirmation. If a required check fails or cannot be verified, stop before publication and report the blocker. Honor all repository and host policies." : "Follow the status reference, including active STATUS.md reconciliation when needed."].join("\n");
+        actionInstructions[proposed.command]].join("\n");
       this.launch(id, run, undefined, input, proposed);
     }
   }
@@ -158,6 +181,14 @@ export class BoardChats {
             const url = await deliveryReceipt(this.files, action);
             outcome = "Published pull request: " + url;
             entry({ id: "outcome", kind: "notice", title: "PR published", text: url, url });
+          } else if (action.command === "plan") {
+            const board = await readBoard(this.files.root);
+            const ticket = board.changes.find(item => item.id === action.change)?.tickets.find(item => item.id === action.ticket);
+            if (ticket?.stage !== "To Do" || !["Plan", "Plan brief"].every(name => ticket.documents.some(doc => doc.label === name && doc.markdown))) {
+              throw new Error("The planning workflow did not produce a plan and brief in To Do. Inspect the run activity for the blocker.");
+            }
+            outcome = reply;
+            entry({ id: "outcome", kind: "notice", title: "Plan ready", text: label(action) });
           } else {
             outcome = reply;
             entry({ id: "outcome", kind: "notice", title: "Status response", text: label(action) });

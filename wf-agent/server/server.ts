@@ -94,7 +94,7 @@ export async function startServer(repository: string) {
       const json = (value: unknown, code = 200) => response.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(value));
       if (write) {
         const body = await readJson(request);
-        if (path === "/api/chats") json({ id: chats.store.create() }, 201);
+        if (path === "/api/chats") json({ id: await chats.create(body) }, 201);
         else if (chatRoute) {
           const [, id, operation] = chatRoute;
           if (operation === "messages") await chats.send(id, body);

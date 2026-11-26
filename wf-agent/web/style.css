@@ -67,6 +67,10 @@ h1, .sheet-body > h2 { font: 500 clamp(38px, 4vw, 60px)/1.08 var(--serif); lette
 .goal-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; margin: -9px 0 15px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .ticket-card { position: relative; }
 .ticket-card h3 { margin: 0 0 10px; }
+.ticket-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ticket-action { position: relative; font: inherit; font-size: .81rem; color: #263c2b; padding: 4px 8px; border: 1px solid #b9cbba; border-radius: 5px; background: #f4f8f2; cursor: pointer; }
+.ticket-action:hover { background: #e3efe1; }
+.ticket-action:disabled { opacity: .55; cursor: default; }
 .ticket-link code { display: block; margin-bottom: 5px; }
 .ticket-link::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
 .ticket-link:focus-visible { outline: none; }

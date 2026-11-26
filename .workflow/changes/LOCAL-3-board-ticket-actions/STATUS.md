@@ -4,13 +4,12 @@ updated: 2026-11-26
 
 # Board ticket actions
 
-## Progress: 0/10 done
+## Progress: 1/10 done
 
 ### In Progress
 
 ### Todo
 
-- `001` Generate a plan from a Draft card — draft; dependencies: none
 - `002` Generate and confirm a behavior spec — draft; depends on `001`
 - `003` Refresh the plan after spec confirmation — draft; depends on `002`
 - `004` Review a plan from ticket details — draft; depends on `001`
@@ -22,3 +21,5 @@ updated: 2026-11-26
 - `010` Complete locally and reopen from cards — draft; depends on `001`, `007`
 
 ### Done
+
+- `001` Generate a plan from a Draft card

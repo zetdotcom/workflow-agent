@@ -4,7 +4,7 @@ import type { BoardSelection, ChatEntry, ChatSummary, ChatView, HostPrompt } fro
 import { RichText } from "./rich-text";
 import "./chat.css";
 
-async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch("/api/" + path, body === undefined ? { signal } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal
   });
@@ -73,8 +73,8 @@ function Permission({ prompt, disabled, respond }: { prompt: HostPrompt; disable
   </div>;
 }
 
-type Props = { host: HTMLElement | null; revision: number; selectedPath: string; selection?: BoardSelection };
-export function ChatDock({ host, revision, selectedPath, selection }: Props) {
+type Props = { host: HTMLElement | null; revision: number; selectedPath: string; selection?: BoardSelection; actionChat?: string };
+export function ChatDock({ host, revision, selectedPath, selection, actionChat }: Props) {
   const [active, setActive] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [chats, setChats] = useState<ChatSummary[]>();
@@ -94,6 +94,15 @@ export function ChatDock({ host, revision, selectedPath, selection }: Props) {
   const follow = useRef(true);
   const current = view?.id === id ? view : undefined;
   const proposal = current?.proposal;
+
+  useEffect(() => {
+    if (!actionChat) return;
+    setId(actionChat);
+    setExpanded(true);
+    setActive(true);
+    setText(""); setFiles([]); setMention(undefined); setError("");
+    follow.current = true;
+  }, [actionChat]);
 
   useEffect(() => {
     if (!active) return;
@@ -203,7 +212,9 @@ export function ChatDock({ host, revision, selectedPath, selection }: Props) {
           {proposal.remote && <small>Publish to {proposal.remote} · {proposal.destinations?.join(", ")}</small>}
           {proposal.spec && <details><summary>Specification</summary><RichText text={proposal.spec} /></details>}
           {proposal.plan && <details><summary>Implementation plan</summary><RichText text={proposal.plan} /></details>}
-          <p>{proposal.command === "to-pr" ? "Includes implementation, verification, review, and PR publication when checks pass." : "Includes repairing the change’s status file if it is out of date."}</p>
+          {proposal.command === "to-pr" && <p>Includes implementation, verification, review, and PR publication when checks pass.</p>}
+          {proposal.command === "status" && <p>Includes repairing the change’s status file if it is out of date.</p>}
+          {proposal.command === "plan" && <p>Successful planning moves the ticket to To Do.</p>}
           <div className="chat-actions"><button type="button" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: false })}>Decline</button>
             <button type="button" className="primary" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: true })}>Authorize and run</button></div>
         </div>}

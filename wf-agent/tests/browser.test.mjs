@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, realpath, rename, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function withBoard(repository, exercise, env = {}) {
+async function withBoard(repository, exercise, env = {}, recording) {
   const app = spawn(process.execPath, [launcher, "--no-open"], {
     cwd: repository,
     stdio: ["ignore", "pipe", "pipe"],
@@ -34,16 +34,28 @@ async function withBoard(repository, exercise, env = {}) {
     const launch = /^Workflow board: (http:\/\/127\.0\.0\.1:\d+)$/.exec(line);
     assert.ok(launch, "Expected a board URL from the CLI, received " + line);
 
-    const page = await browser.newPage();
+    const evidence = recording && process.env.WF_EVIDENCE_DIR ? resolve(process.env.WF_EVIDENCE_DIR) : undefined;
+    if (evidence) await mkdir(evidence, { recursive: true });
+    const page = await browser.newPage(evidence ? {
+      viewport: { width: 1440, height: 960 },
+      recordVideo: { dir: evidence, size: { width: 1080, height: 720 } },
+    } : {});
     page.setDefaultTimeout(10_000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     try {
       await page.goto(launch[1]);
-      await exercise(page);
+      await exercise(page, async name => {
+        if (evidence) await page.screenshot({ path: join(evidence, name + ".png") });
+      });
       assert.deepEqual(errors, [], "Uncaught browser errors");
     } finally {
-      await page.close();
+      await page.context().close();
+      if (evidence) {
+        const video = page.video();
+        await video.saveAs(join(evidence, recording + ".webm"));
+        await video.delete();
+      }
     }
   } finally {
     output.close();
@@ -78,6 +90,43 @@ async function createArchive(repository, id, date, title, summary) {
 const lane = (page, name) => page.getByRole("region", { name, exact: true });
 const link = (page, name) => page.getByRole("link", { name, exact: true });
 const closeDetails = page => page.getByRole("button", { name: "Close details" }).click();
+
+test("generates a plan from either ticket view and keeps failures in Draft", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  await createTicket(change, "1.draft", "001-receipts", "Receipts");
+  await createTicket(change, "1.draft", "002-fails", "Missing inputs");
+  const env = await peerEnvironment(t);
+
+  await withBoard(repository, async (page, screenshot) => {
+    await link(page, "Tickets").click();
+    const card = (stage, name) => lane(page, stage).getByRole("article").filter({ hasText: name });
+    const generate = item => item.getByRole("button", { name: "Generate plan", exact: true });
+    await generate(card("Draft", "Receipts")).waitFor();
+    await card("Draft", "Receipts").getByRole("link", { name: "Parent change SHOP-8" }).click();
+    await generate(card("Draft", "Receipts")).click();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await card("To Do", "Receipts").waitFor();
+    assert.match(await readFile(join(change, "STATUS.md"), "utf8"), /001 Receipts — To Do/);
+    await screenshot("001-plan-generated");
+    await link(page, "001 Receipts").click();
+    const details = page.getByRole("dialog", { name: "Receipts" });
+    await details.getByText("Plan brief", { exact: true }).click();
+    await details.getByText("Email receipt delivery.", { exact: true }).waitFor();
+    await details.getByText("Plan", { exact: true }).click();
+    await details.getByText("Deliver receipts by email.", { exact: true }).waitFor();
+    await screenshot("001-plan-documents");
+    await closeDetails(page);
+    await link(page, "← Back to changes").click();
+    await link(page, "Tickets").click();
+    await card("To Do", "Receipts").waitFor();
+    await generate(card("Draft", "Missing inputs")).click();
+    await page.getByRole("button", { name: "Authorize and run" }).click();
+    await page.getByText("The planning inputs are incomplete.", { exact: true }).waitFor();
+    await card("Draft", "Missing inputs").waitFor();
+    await screenshot("001-plan-blocked");
+  }, env, "001-generate-plan");
+});
 
 test("launches from the invoking repository and shows an empty board", async t => {
   const repository = await fixture(t);

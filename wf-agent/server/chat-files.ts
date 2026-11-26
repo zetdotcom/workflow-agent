@@ -115,7 +115,7 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
     }
   }
   const change = match(board.changes, changeId, "change");
-  const ticket = ticketId || command === "to-pr" ? match(change.tickets, ticketId, "ticket in " + change.id) : undefined;
+  const ticket = ticketId || command !== "status" ? match(change.tickets, ticketId, "ticket in " + change.id) : undefined;
   const document = contextPath(change, ticket);
   const directory = document.slice(0, document.lastIndexOf("/"));
   const stage = (ticket ?? change).stage;
@@ -161,6 +161,11 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
     action.branch = branch;
     action.head = head;
     hash.update(JSON.stringify([branch, head, remote, urls, reviews, action.specIdentity, action.planIdentity]));
+  } else if (command === "plan") {
+    if (stage !== "Draft") throw new ChatError(422, "Generate plan requires a Draft ticket.");
+    const inputs = [document, contextPath(change)];
+    if (ticket?.documents.some(item => item.label === "Specification")) inputs.push(directory + "/SPEC.md");
+    for (const path of inputs) hash.update(path).update("\0").update(await readFile(await files.file(path)));
   } else {
     await files.file(document);
   }

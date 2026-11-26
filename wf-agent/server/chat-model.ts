@@ -3,9 +3,11 @@ export interface BoardSelection {
   ticket?: string;
 }
 
+export type WorkflowCommand = "status" | "plan" | "to-pr";
+
 export interface WorkflowAction extends BoardSelection {
   id: string;
-  command: "status" | "to-pr";
+  command: WorkflowCommand;
   reason: string;
   stage: string;
   directory: string;

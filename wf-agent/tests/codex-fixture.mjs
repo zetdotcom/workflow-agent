@@ -29,7 +29,19 @@ async function turn(params, turnId) {
   if (workflow) {
     const action = JSON.parse(input.split("\n")[1]);
     await record({ event: "execute", action, skill: params.input[1]?.name, authorizedPublication: input.includes("PR publication after all required checks pass") });
-    if (action.command === "to-pr") {
+    if (action.command === "plan") {
+      if (action.ticket === "002-fails") failure = "The planning inputs are incomplete.";
+      else {
+        const root = join(cwd, ".workflow", "changes", action.change);
+        const dir = join(root, "1.draft", action.ticket);
+        await writeFile(join(dir, "PLAN.md"), "# Implementation Plan\n\nDeliver receipts by email.");
+        await writeFile(join(dir, "PLAN-BRIEF.md"), "# Plan Brief\n\nEmail receipt delivery.");
+        await writeFile(join(root, "STATUS.md"), "# Checkout\n\n- 001 Receipts — To Do");
+        await mkdir(join(root, "2.todo"), { recursive: true });
+        await rename(dir, join(root, "2.todo", action.ticket));
+        text = "The implementation plan is ready.";
+      }
+    } else if (action.command === "to-pr") {
       const refused = action.ticket === "002-fails";
       notify("item/completed", { ...base, item: { type: "commandExecution", id: "check", command: "npm test", status: refused ? "failed" : "completed", aggregatedOutput: refused ? "Check failed" : "Checks passed", exitCode: refused ? 1 : 0 } });
       if (refused) failure = "Required checks failed.";
