@@ -27,14 +27,15 @@ A developer can run the next workflow action from a ticket card, resolve missing
 - Show stage-specific action buttons on cards in the all-tickets and change-scoped views. Show at most one primary workflow action and put secondary actions in a `⋯` menu. Cards change columns when the workflow updates the ticket stage on disk. A parent change follows the stages of its tickets.
 - Check the current stage and prerequisites when the user invokes an action. If a prerequisite is missing, explain what is missing and offer the action that resolves it. A stage change appears in both views and survives a refresh.
 - **Draft** offers **Generate plan** and access to **Generate spec**. Successful planning saves `PLAN.md` and `PLAN-BRIEF.md`, updates `STATUS.md`, and moves the ticket to To Do.
-- **To Do** offers **Implement all phases**. The proposed action checks readiness, moves the ticket to In Progress after preflight, and runs implementation, verification, and review. It records the result locally so the developer can resume interrupted work or proceed to PR creation when ready.
-- **In Progress** offers **Resume implementation** for an interrupted run or **Create PR** once the reviewed work is ready. **Create PR** is a separate action that shows the source branch, target branch, and commit range before publication. The `⋯` menu can offer **Mark Done without PR** when the ticket meets the `wf complete` checks.
+- **To Do** offers **Implement all phases**. The action checks readiness, moves the ticket to In Progress after preflight, and runs implementation, verification, and review. It records the result locally so the developer can resume interrupted work or proceed to PR creation when ready.
+- **In Progress** offers **Resume implementation** for an interrupted run or **Create PR** once the run reaches **Ready for PR**. The publication preview shows the reviewed commit, source branch, target branch, and commit range before asking for approval. The `⋯` menu can offer **Mark Done without PR** when the ticket meets the `wf complete` checks.
 - **Done** can offer **Reopen**. Ask for a reason and record it in the progress log when the workflow reopens the ticket.
+- Terminal `wf to-pr` runs preparation and publication end to end. The board uses those same steps as separate actions. Board chat also requires separate publication approval after showing the reviewed commit and target branch.
 
 ### Specification and plan actions
 
-- Offer **Generate spec** and **Generate plan** directly from ticket details. Render the complete spec draft and accept feedback before asking for confirmation to save it. A specification remains optional under the existing workflow rules.
-- Let the developer read the full spec and plan and comment on a specific section. The location and persistence of comments are open product decisions.
+- Offer **Generate spec** and **Generate plan** directly from ticket details. Render the complete spec draft and accept feedback before asking for confirmation to save it. Planning supports tickets without a specification.
+- Let the developer read the full spec and plan and leave persistent comments on specific sections. Comments are attached to the document and revision within the ticket, so developers can find the feedback again after reopening the board.
 - Put **Review plan** next to the plan for eligible To Do tickets. Make clear that the action may revise both plan files. Show the verdict and any resulting edits so the developer can inspect them.
 
 ### Explain plan
@@ -51,7 +52,7 @@ A developer can run the next workflow action from a ticket card, resolve missing
 ### In Scope
 
 - Stage-specific card actions and prerequisite prompts in both ticket views.
-- A proposed handoff from implementation and review to separately initiated PR creation.
+- A shared preparation and publication workflow with separate approval from card actions and board chat.
 - Specification and plan generation, viewing, and commenting from ticket details.
 - Plan review and downloadable HTML plan explanations from eligible tickets.
 
@@ -67,8 +68,7 @@ A developer can run the next workflow action from a ticket card, resolve missing
 
 ## Open Questions
 
-- How should the terminal and board chat expose the split? The review explored `wf to-pr prepare` and `wf to-pr publish`, as well as separate `wf prepare-pr` and `wf publish-pr` commands that an end-to-end `wf to-pr` would call.
-- Should comments live in Codex chat, persist on the document, or persist on the document with an option to send them to Codex?
+- Should **Implement all phases** require a confirmed specification up front, as `wf to-pr` does today? Standalone `wf implement` can work from a plan without a specification.
 
 ## Raw Context
 
@@ -79,6 +79,7 @@ A developer can run the next workflow action from a ticket card, resolve missing
 ### Follow-up from Review board ticket actions
 
 - The developer proposed stage-specific buttons. Cards move when the action changes the ticket stage. They also proposed separate actions for implementing all phases and creating a PR, and a three-dot menu for secondary actions to keep the cards easy to scan.
+- The developer confirmed that terminal `wf to-pr` remains end to end. The board and board chat prepare and publish separately using the same workflow steps. Board chat shows the reviewed commit and target branch before asking for publication approval. Spec and plan comments should persist.
 
 ### Proposed Explain plan prompt
 
