@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
@@ -84,7 +84,10 @@ test("launches from the invoking repository and shows an empty board", async t =
   await mkdir(join(repository, ".workflow"));
 
   await withBoard(repository, async page => {
-    await page.getByText(basename(repository), { exact: true }).waitFor();
+    const projectPath = await realpath(repository);
+    const header = page.getByRole("banner");
+    await header.getByText(basename(projectPath), { exact: true }).waitFor();
+    await header.getByText(projectPath, { exact: true }).waitFor();
     await page.getByRole("status").getByText("Live updates").waitFor();
     await page.getByText("0 active changes", { exact: true }).waitFor();
     assert.equal(await link(page, "Changes").getAttribute("aria-current"), "page");
