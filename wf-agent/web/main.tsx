@@ -6,6 +6,7 @@ import { contextPath, stages, type Board, type Change, type Document, type Stage
 import { api, ChatDock } from "./chat";
 import type { CardAction } from "../server/chat-model";
 import { RichText } from "./rich-text";
+import { TicketComments } from "./ticket-comments";
 import "./style.css";
 
 const archivePath = "#/archive";
@@ -16,11 +17,12 @@ const stageIndex = (stage: Stage) => stages.indexOf(stage);
 const changeKey = (id: string) => /^[A-Za-z][A-Za-z0-9]*-\d+(?=-|$)/.exec(id)?.[0] ?? id;
 const ticketKey = (id: string) => id.split("-")[0];
 
-function TicketDocument({ document }: { document: Document }) {
+function TicketDocument({ document, change, ticket }: { document: Document; change: string; ticket: string }) {
   const [expanded, setExpanded] = useState(false);
   return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>{document.label}</summary>
     {expanded && <RichText text={document.markdown} />}
+    {expanded && document.revision && <TicketComments document={document} change={change} ticket={ticket} />}
   </details>;
 }
 
@@ -254,7 +256,7 @@ function App() {
               onClick={() => runAction("plan-review", change.id, ticket.id)}>Review plan</button>}
         </div>
         {ticket.stage === "To Do" && ticket.planNeedsUpdate && <p role="status">The plan needs to be updated for the confirmed specification.</p>}
-        {ticket.documents.map(doc => <TicketDocument key={doc.label} document={doc} />)}
+        {ticket.documents.map(doc => <TicketDocument key={doc.label} document={doc} change={change.id} ticket={ticket.id} />)}
       </section>
     </Panel>}
     {record && <Panel chatHost={setChatHost} key={hash} title={record.title} id={changeKey(record.id)} close={archivePath}>

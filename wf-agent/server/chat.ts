@@ -5,7 +5,7 @@ import { prepareAction, RepositoryFiles } from "./chat-files.js";
 import { cardActions, ChatError, displayText, message, object, type CardAction, type ChatEntry, type HostPrompt, type WorkflowAction } from "./chat-model.js";
 import { ChatStore } from "./chat-store.js";
 import { runCodex } from "./codex.js";
-import { contextPath } from "./model.js";
+import { commentSections, contextPath } from "./model.js";
 import { readBoard } from "./repository.js";
 import { specification, specReply } from "./specification.js";
 
@@ -84,6 +84,23 @@ export class BoardChats {
   constructor(repository: string, changed: (id: string) => void) {
     this.files = new RepositoryFiles(repository);
     this.store = new ChatStore(repository, changed);
+  }
+
+  async comments(body: Record<string, unknown>, save: boolean) {
+    const changeId = field(body.change, "change");
+    const ticketId = field(body.ticket, "ticket");
+    const document = field(body.document, "document");
+    const board = await readBoard(this.files.root);
+    const ticket = board.changes.find(item => item.id === changeId)?.tickets.find(item => item.id === ticketId);
+    const doc = ticket?.documents.find(item => item.label === document && item.revision);
+    if (!doc?.revision) throw new ChatError(404, "The spec or plan is no longer available.");
+    if (!save) return this.store.comments(changeId, ticketId, document);
+    if (body.revision !== doc.revision) throw new ChatError(409, "The document changed. Review the new revision before commenting.");
+    const section = commentSections(doc.markdown).find(item => item.line === body.section);
+    if (!section) throw new ChatError(422, "Choose a section in the current document.");
+    return this.store.addComment(changeId, ticketId, document, {
+      section: section.line, heading: section.heading, revision: doc.revision, text: field(body.text, "comment", 4000)
+    });
   }
 
   async create(body: Record<string, unknown>) {

@@ -5,6 +5,31 @@ export type Stage = typeof stages[number];
 export interface Document {
   label: string;
   markdown: string;
+  revision?: string;
+}
+
+export interface TicketComment {
+  id: string;
+  section: number;
+  heading: string;
+  revision: string;
+  text: string;
+}
+
+export function commentSections(markdown: string) {
+  const sections = [{ line: 0, heading: "Document" }];
+  let fence = "";
+  markdown.split("\n").forEach((line, index) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = "";
+      return;
+    }
+    const heading = !fence && /^ {0,3}#{1,6}[ \t]+(.+?)\s*$/.exec(line);
+    if (heading) sections.push({ line: index + 1, heading: heading[1].replace(/[ \t]+#+$/, "") });
+  });
+  return sections;
 }
 
 export interface Ticket {

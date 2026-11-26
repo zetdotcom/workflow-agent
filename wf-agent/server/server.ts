@@ -77,7 +77,7 @@ export async function startServer(repository: string) {
     if (url.origin !== origin) { response.writeHead(403).end(); return; }
     const path = url.pathname;
     const chatRoute = /^\/api\/chats\/([a-f0-9-]{36})(?:\/(messages|decision|permission|stop))?$/.exec(path);
-    const writable = path === "/api/chats" || Boolean(chatRoute?.[2]);
+    const writable = path === "/api/chats" || path === "/api/ticket-comments" || Boolean(chatRoute?.[2]);
     const write = request.method === "POST" && writable;
     if (request.method !== "GET" && !write) {
       response.writeHead(405, { Allow: "GET" }).end();
@@ -95,6 +95,7 @@ export async function startServer(repository: string) {
       if (write) {
         const body = await readJson(request);
         if (path === "/api/chats") json({ id: await chats.create(body) }, 201);
+        else if (path === "/api/ticket-comments") json(await chats.comments(body, true), 201);
         else if (chatRoute) {
           const [, id, operation] = chatRoute;
           if (operation === "messages") await chats.send(id, body);
@@ -105,6 +106,8 @@ export async function startServer(repository: string) {
         }
       } else if (path === "/api/chats") {
         json(chats.store.list());
+      } else if (path === "/api/ticket-comments") {
+        json(await chats.comments(Object.fromEntries(url.searchParams), false));
       } else if (chatRoute && !chatRoute[2]) {
         json(chats.store.view(chatRoute[1]));
       } else if (path === "/api/files") {

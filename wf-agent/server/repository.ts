@@ -2,7 +2,7 @@ import { lstat, readFile, readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { parse } from "yaml";
-import { stageFolders, stages, type ArchivedChange, type Board, type Change, type Stage, type Ticket } from "./model.js";
+import { stageFolders, stages, type ArchivedChange, type Board, type Change, type Document, type Stage, type Ticket } from "./model.js";
 import { planCoversSpec } from "./specification.js";
 
 const documents = [
@@ -80,11 +80,11 @@ function ticketFields(body: string) {
 
 async function ticket(path: string, id: string, stage: Stage): Promise<Ticket> {
   const { body } = (await markdown(join(path, "TICKET.md")))!;
-  const available = [];
+  const available: Document[] = [];
   let plannedSpec: string | undefined;
   for (const [file, label] of documents) {
     const doc = await markdown(join(path, file), true);
-    if (doc) available.push({ label, markdown: doc.body });
+    if (doc) available.push({ label, markdown: doc.body, revision: file === "SPEC.md" || file === "PLAN.md" ? documentDigest(doc.body) : undefined });
     if (file === "PLAN.md") plannedSpec = doc?.header?.match(/^spec_digest: ([a-f0-9]{64})$/m)?.[1];
   }
   const spec = available.find(doc => doc.label === "Specification");

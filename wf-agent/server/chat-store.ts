@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ChatError, displayText, type ChatEntry, type ChatSummary, type ChatView, type HostPrompt, type WorkflowAction } from "./chat-model.js";
+import type { TicketComment } from "./model.js";
 
 interface ChatState extends ChatSummary {
   thread?: string;
@@ -34,7 +35,9 @@ export class ChatStore {
     try {
       db.exec(`PRAGMA busy_timeout = 5000;
         CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated INTEGER NOT NULL, state TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS entries (chat TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(chat, id));`);
+        CREATE TABLE IF NOT EXISTS entries (chat TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(chat, id));
+        CREATE TABLE IF NOT EXISTS ticket_comments (change_id TEXT NOT NULL, ticket_id TEXT NOT NULL, document TEXT NOT NULL, value TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ticket_comments_scope ON ticket_comments (change_id, ticket_id, document);`);
     } catch (error) { db.close(); throw error; }
     this.db = db;
     return db;
@@ -42,6 +45,17 @@ export class ChatStore {
 
   list(): ChatSummary[] {
     return this.database().prepare("SELECT id,title,updated FROM chats ORDER BY updated DESC,rowid DESC").all() as unknown as ChatSummary[];
+  }
+
+  comments(change: string, ticket: string, document: string): TicketComment[] {
+    return this.database().prepare("SELECT value FROM ticket_comments WHERE change_id=? AND ticket_id=? AND document=? ORDER BY rowid")
+      .all(change, ticket, document).map(row => JSON.parse(String(row.value)));
+  }
+
+  addComment(change: string, ticket: string, document: string, comment: Omit<TicketComment, "id">) {
+    const saved: TicketComment = { ...comment, id: randomUUID(), text: displayText(comment.text) };
+    this.database().prepare("INSERT INTO ticket_comments VALUES(?,?,?,?)").run(change, ticket, document, JSON.stringify(saved));
+    return saved;
   }
 
   create() {

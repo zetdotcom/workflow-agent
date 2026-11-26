@@ -248,6 +248,58 @@ test("updates a planned ticket after spec confirmation and retries interrupted p
   }, await peerEnvironment(t), "003-spec-plan-reconciliation");
 });
 
+test("preserves section comments across document revisions and board restarts", async t => {
+  const repository = await fixture(t);
+  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
+  const ticket = await createTicket(change, "2.todo", "001-receipts", "Receipts");
+  await mkdir(join(change, "3.in-progress"));
+  await writeFile(join(ticket, "SPEC.md"), "# Receipt behavior\n\n## Scenarios\n\nEmail a receipt.");
+  await writeFile(join(ticket, "PLAN.md"), "# Receipt plan\n\n## Steps\n\nSend email.");
+  const env = await peerEnvironment(t);
+
+  async function openTicket(page) {
+    await link(page, "Tickets").click();
+    await link(page, "001 Receipts").click();
+    return page.getByRole("dialog", { name: "Receipts" });
+  }
+
+  await withBoard(repository, async (page, screenshot) => {
+    const details = await openTicket(page);
+    const addComment = async (label, section, text) => {
+      await details.getByText(label, { exact: true }).click();
+      const comments = details.getByRole("region", { name: label + " comments" });
+      await comments.getByLabel("Section").selectOption({ label: section });
+      await comments.getByLabel("Comment", { exact: true }).fill(text);
+      await comments.getByRole("button", { name: "Add comment" }).click();
+      await comments.getByText(text).waitFor();
+      return comments;
+    };
+    await addComment("Specification", "Scenarios", "Clarify whether a resend is possible.");
+    await details.getByText("Specification", { exact: true }).click();
+    const planComments = await addComment("Plan", "Steps", "Include retry coverage.");
+    await planComments.getByText(/Current revision/).waitFor();
+    await screenshot("005-plan-comment");
+    assert.equal(await readFile(join(ticket, "PLAN.md"), "utf8"), "# Receipt plan\n\n## Steps\n\nSend email.");
+    await writeFile(join(ticket, "PLAN.md"), "# Receipt plan\n\n## Verification\n\nTest email retry.");
+    await planComments.getByText(/Earlier revision/).waitFor();
+    await screenshot("005-comment-earlier-revision");
+    await rename(ticket, join(change, "3.in-progress", "001-receipts"));
+    await details.getByText("In Progress", { exact: true }).waitFor();
+    await page.reload();
+    await details.getByText("Plan", { exact: true }).click();
+    await planComments.getByText("Include retry coverage.").waitFor();
+  }, env, "005-persistent-comments");
+
+  await withBoard(repository, async page => {
+    const details = await openTicket(page);
+    await details.getByText("Specification", { exact: true }).click();
+    await details.getByText("Clarify whether a resend is possible.").waitFor();
+    await details.getByText("Plan", { exact: true }).click();
+    await details.getByText("Include retry coverage.").waitFor();
+    await details.getByText(/Earlier revision/).waitFor();
+  }, env);
+});
+
 test("launches from the invoking repository and shows an empty board", async t => {
   const repository = await fixture(t);
   await mkdir(join(repository, ".workflow"));

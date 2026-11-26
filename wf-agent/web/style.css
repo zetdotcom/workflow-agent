@@ -77,6 +77,15 @@ h1, .sheet-body > h2 { font: 500 clamp(38px, 4vw, 60px)/1.08 var(--serif); lette
 .ticket-action-menu .ticket-action { position: absolute; inset: 100% 0 auto auto; z-index: 1; white-space: nowrap; background: #fff; }
 .ticket-document-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .ticket-document-actions:not(:empty) { margin: 0 0 10px; }
+.ticket-comments { border-top: 1px solid #dce4d8; margin-top: 16px; padding-top: 12px; font-size: .87rem; }
+.ticket-comments h4 { margin: 0 0 10px; }
+.ticket-comments article { background: #f2f5ef; border-radius: 5px; padding: 9px; margin-bottom: 8px; }
+.ticket-comments article small { margin-left: 8px; color: #526453; }
+.ticket-comments article p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ticket-comments form, .ticket-comments label { display: grid; gap: 5px; }
+.ticket-comments form { align-items: start; gap: 9px; }
+.ticket-comments select, .ticket-comments textarea { width: 100%; font: inherit; padding: 4px; }
+.ticket-comments button { justify-self: start; }
 .ticket-link code { display: block; margin-bottom: 5px; }
 .ticket-link::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
 .ticket-link:focus-visible { outline: none; }
