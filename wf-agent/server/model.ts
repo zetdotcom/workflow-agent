@@ -36,6 +36,7 @@ export interface ArchivedChange {
 
 export interface Board {
   repository: string;
+  repositoryPath: string;
   changes: Change[];
   archive: ArchivedChange[];
 }

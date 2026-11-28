@@ -173,7 +173,10 @@ function App() {
   return <>
     <header className="topbar">
       <a className="brand" href={boardPath}><span className="mark" aria-hidden="true">w</span>workflow-agent</a>
-      <span className="repo">{board?.repository}</span>
+      {board && <div className="repo">
+        <strong>{board.repository}</strong>
+        <code>{board.repositoryPath}</code>
+      </div>}
       <nav aria-label="Workspace"><a href={boardPath} aria-current={!archive ? "page" : undefined}>Board</a><a href={archivePath} aria-current={archive ? "page" : undefined}>Archive</a>
         <button type="button" onClick={() => setSettingsOpen(true)}>Settings</button></nav>
     </header>

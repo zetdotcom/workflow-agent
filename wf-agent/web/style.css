@@ -14,12 +14,17 @@ a { color: inherit; text-decoration: none; }
 a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid #567d5c; outline-offset: 3px; }
 .topbar {
   display: flex; gap: 24px; align-items: center; flex-wrap: wrap;
-  padding: 0 clamp(18px, 4vw, 70px); min-height: 66px;
+  padding: 10px clamp(18px, 4vw, 70px); min-height: 66px;
   background: #213d32; color: #f3f6ec;
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 650; letter-spacing: -.5px; }
 .mark { display: grid; place-items: center; background: #dbe8cb; color: #284536; border-radius: 7px; width: 30px; height: 30px; font: italic bold 24px var(--serif); }
-.repo { font: 12px var(--mono); border-left: 1px solid #688073; padding-left: 22px; overflow-wrap: anywhere; color: #dee7da; }
+.repo {
+  flex: 1; min-width: 0; display: grid; gap: 3px;
+  border-left: 1px solid #688073; padding-left: 22px; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.repo strong { font-size: 14px; }
+.repo code { font: 12px/1.4 var(--mono); color: #dee7da; }
 .topbar nav { display: flex; gap: 4px; margin-left: auto; }
 .topbar nav a, .topbar nav button { font-family: inherit; font-weight: 550; font-size: 14px; padding: 8px 15px; border-radius: 6px; }
 .topbar nav button { border: 0; color: inherit; background: transparent; cursor: pointer; }
@@ -128,6 +133,6 @@ details .markdown { padding-bottom: 18px; }
   .lanes { grid-template-columns: 1fr; } .lane { min-height: auto; }
   .topbar { padding-top: 10px; padding-bottom: 10px; gap: 8px; }
   .topbar nav a, .topbar nav button { padding: 7px 8px; }
-  .repo { order: 3; width: 100%; border: 0; padding: 0; }
+  .repo { order: 3; flex-basis: 100%; border: 0; padding: 0; }
   .archive-list a { flex-wrap: wrap; gap: 8px 14px; } .archive-list a div { flex-basis: 100%; }
 }

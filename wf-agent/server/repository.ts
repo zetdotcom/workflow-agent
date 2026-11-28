@@ -121,5 +121,5 @@ export async function readBoard(repository: string): Promise<Board> {
   for (const id of await directories(join(root, "changes"))) changes.push(await change(join(root, "changes", id), id));
   for (const id of await directories(join(root, "archive"))) archive.push(await archived(join(root, "archive", id), id));
   archive.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
-  return { repository: basename(repository), changes, archive };
+  return { repository: basename(repository), repositoryPath: repository, changes, archive };
 }
