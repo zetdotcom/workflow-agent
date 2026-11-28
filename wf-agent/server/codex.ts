@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, normalize } from "node:path";
 import { createInterface } from "node:readline";
 import { message, object, type ChatEntry, type WorkflowAction } from "./chat-model.js";
 import { boardInstructions, boardTools, type ProviderCallbacks } from "./provider-runtime.js";
@@ -263,7 +263,7 @@ export async function runCodex(repository: string, thread: string | undefined, i
         ]);
         const config = object((await rpc.call("config/read", { cwd: repository })).config);
         const overrides: Fields = { "features.apps": false, "features.plugins": false, "features.hooks": false, web_search: "disabled",
-          "sandbox_workspace_write.network_access": false, "sandbox_workspace_write.writable_roots": [...new Set(gitRoots)] };
+          "sandbox_workspace_write.network_access": false, "sandbox_workspace_write.writable_roots": [...new Set(gitRoots.map(normalize))] };
         for (const name of Object.keys(object(config.mcp_servers))) overrides["mcp_servers." + name + ".enabled"] = false;
         Object.assign(params, { sandbox: "workspace-write", approvalPolicy: "never", config: overrides });
       }
