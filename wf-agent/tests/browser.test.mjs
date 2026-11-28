@@ -7,7 +7,8 @@ import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
-import { commitWorkflowFixture, fixture, peerEnvironment, writePlannedDocuments } from "./fixture.mjs";
+import { commitWorkflowFixture, fixture, peerEnvironment } from "./fixture.mjs";
+import { plannedCheckout, workflowDocument, writePlannedDocuments } from "./provider-tools-project.mjs";
 
 const launcher = fileURLToPath(new URL("../bin/wf-agent.js", import.meta.url));
 let browser;
@@ -96,7 +97,7 @@ test("generates a plan from either ticket view and keeps failures in Draft", asy
   const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
   await createTicket(change, "1.draft", "001-receipts", "Receipts");
   await createTicket(change, "1.draft", "002-fails", "Missing inputs");
-  const env = await peerEnvironment(t);
+  const env = await peerEnvironment(t, repository);
 
   await withBoard(repository, async (page, screenshot) => {
     await link(page, "Tickets").click();
@@ -159,7 +160,7 @@ test("revises and confirms a full behavior spec and discards declined drafts", a
     await details.getByRole("heading", { name: "Delivery reminder" }).waitFor();
     await details.getByText("Draft", { exact: true }).waitFor();
     await screenshot("002-saved-spec");
-  }, await peerEnvironment(t), "002-confirm-spec");
+  }, await peerEnvironment(t, repository), "002-confirm-spec");
 });
 
 test("reviews a To Do plan and displays its verdict and revised documents", async t => {
@@ -195,7 +196,7 @@ test("reviews a To Do plan and displays its verdict and revised documents", asyn
     await page.getByText("Confirm the payment provider contract before implementing.", { exact: true }).waitFor();
     assert.match(await readFile(join(blocked, "PLAN.md"), "utf8"), /Validate payment provider/);
     await screenshot("004-review-blocked");
-  }, await peerEnvironment(t), "004-plan-review");
+  }, await peerEnvironment(t, repository), "004-plan-review");
 });
 
 test("updates a planned ticket after spec confirmation and retries interrupted planning", async t => {
@@ -247,7 +248,7 @@ test("updates a planned ticket after spec confirmation and retries interrupted p
     await page.getByRole("dialog").getByRole("button", { name: "Update plan", exact: true }).waitFor({ state: "detached" });
     await lane(page, "To Do").getByRole("article").filter({ hasText: "Reminder" })
       .getByRole("button", { name: "Implement all phases", exact: true }).waitFor();
-  }, await peerEnvironment(t), "003-spec-plan-reconciliation");
+  }, await peerEnvironment(t, repository), "003-spec-plan-reconciliation");
 });
 
 test("preserves section comments across document revisions and board restarts", async t => {
@@ -257,7 +258,7 @@ test("preserves section comments across document revisions and board restarts", 
   await mkdir(join(change, "3.in-progress"));
   await writeFile(join(ticket, "SPEC.md"), "# Receipt behavior\n\n## Scenarios\n\nEmail a receipt.");
   await writeFile(join(ticket, "PLAN.md"), "# Receipt plan\n\n## Steps\n\nSend email.");
-  const env = await peerEnvironment(t);
+  const env = await peerEnvironment(t, repository);
 
   async function openTicket(page) {
     await link(page, "Tickets").click();
@@ -344,19 +345,19 @@ test("downloads an offline explanation with diagrams, source excerpts, and revis
     await page.getByText("Explanation is outdated", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Regenerate explanation" }).waitFor();
     await screenshot("006-explanation-outdated");
-  }, await peerEnvironment(t), "006-explain-plan");
+  }, await peerEnvironment(t, repository), "006-explain-plan");
 });
 
 test("resumes reviewed preparation and requires a second card approval to publish", async t => {
   const repository = await fixture(t);
-  const change = await createChange(repository, "SHOP-8-checkout", "Checkout");
-  const ticket = await createTicket(change, "2.todo", "004-resume", "Receipt checks");
-  await writePlannedDocuments(ticket);
+  const change = await plannedCheckout(repository, ["004-resume"]);
+  await writeFile(join(change, "2.todo", "004-resume", "TICKET.md"), workflowDocument("# 004 — Receipt checks"));
   const unconfirmed = await createTicket(change, "2.todo", "001-unconfirmed", "Unconfirmed behaviors");
-  await writeFile(join(unconfirmed, "PLAN.md"), "# Implementation Plan\n\nSend receipts.");
-  await writeFile(join(unconfirmed, "PLAN-BRIEF.md"), "# Plan Brief\n\nSend receipts.");
+  await writeFile(join(unconfirmed, "TICKET.md"), workflowDocument("# 001 — Unconfirmed behaviors"));
+  await writeFile(join(unconfirmed, "PLAN.md"), workflowDocument("# Implementation Plan\n\nSend receipts."));
+  await writeFile(join(unconfirmed, "PLAN-BRIEF.md"), workflowDocument("# Plan Brief\n\nSend receipts."));
   commitWorkflowFixture(repository);
-  const env = await peerEnvironment(t);
+  const env = await peerEnvironment(t, repository);
   const commands = async () => (await readFile(env.WF_TEST_CALLS, "utf8")).split("\n").filter(Boolean)
     .map(line => JSON.parse(line)).filter(record => record.event === "execute").map(record => record.action.command);
 
@@ -413,7 +414,7 @@ test("completes verified local work and reopens a ticket with a recorded reason"
     await writePlannedDocuments(item);
     await writeFile(join(item, "PROGRESS.md"), "# Progress\n\nVerification status is recorded.");
   }
-  const env = await peerEnvironment(t);
+  const env = await peerEnvironment(t, repository);
 
   await withBoard(repository, async (page, screenshot) => {
     await link(page, "Tickets").click();
@@ -679,11 +680,9 @@ test("recovers after an unreadable workflow file is repaired", async t => {
 
 test("uses the bottom composer from ticket details, mentions repository files, and reopens independent chats", async t => {
   const repo = await fixture(t);
-  const env = await peerEnvironment(t);
-  const change = await createChange(repo, "SHOP-8-checkout", "Checkout");
-  const ticket = await createTicket(change, "2.todo", "001-receipts", "Receipts");
-  await writePlannedDocuments(ticket);
+  await plannedCheckout(repo, ["001-receipts"]);
   commitWorkflowFixture(repo);
+  const env = await peerEnvironment(t, repo);
   await writeFile(join(repo, "orders.js"), "export const orders = [];");
   await withBoard(repo, async (page, screenshot) => {
     await link(page, "Tickets").click();
@@ -766,5 +765,94 @@ test("uses the bottom composer from ticket details, mentions repository files, a
     await page.getByRole("button", { name: "Show or hide saved chats" }).click();
     await page.getByText("Declined", { exact: true }).waitFor();
     assert.equal(await page.getByRole("combobox", { name: "Saved chats" }).locator("option").count(), 2);
+  }, env);
+});
+
+test("configures chat on first open and keeps a draft with its provider when another window changes Settings", async t => {
+  const repo = await fixture(t);
+  const env = { XDG_STATE_HOME: await fixture(t) };
+  await createChange(repo, "SHOP-8-checkout", "Checkout");
+  await writeFile(join(repo, "sample.bin"), Buffer.from([0, 1]));
+  await withBoard(repo, async page => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const setup = page.getByRole("region", { name: "Project chat setup" });
+    await setup.waitFor();
+    assert.equal(await setup.getByRole("radio", { checked: true }).count(), 0);
+    assert.equal(await setup.getByRole("button", { name: "Save provider" }).isDisabled(), true);
+    await setup.getByRole("button", { name: "Set up later" }).click();
+    await link(page, "Tickets").click();
+    await page.getByRole("button", { name: "Open Settings" }).waitFor();
+    await page.reload();
+    await setup.getByRole("radio", { name: "GitHub Copilot" }).check();
+    await setup.getByRole("button", { name: "Save provider" }).click();
+
+    const copilot = page.getByRole("region", { name: "GitHub Copilot chat" });
+    const draft = copilot.getByRole("textbox", { name: "Message GitHub Copilot" });
+    await draft.fill("Explain @sample");
+    await copilot.getByRole("option", { name: /sample\.bin/ }).click();
+    await copilot.getByRole("button", { name: "Send message" }).click();
+    await copilot.getByRole("alert").getByText(/sample\.bin/).waitFor();
+    assert.equal((await draft.inputValue()).trim(), "Explain");
+    const original = await copilot.getByRole("combobox", { name: "Saved chats" }).inputValue();
+
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Project settings" });
+    await dialog.getByRole("radio", { name: "Codex" }).check();
+    const second = await browser.newPage();
+    try {
+      await second.goto(page.url());
+      await second.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = second.getByRole("dialog", { name: "Project settings" });
+      await settings.getByRole("radio", { name: "Claude Code" }).check();
+      await settings.getByRole("button", { name: "Save provider" }).click();
+      await settings.waitFor({ state: "detached" });
+      await dialog.getByText(/Another window changed/).waitFor();
+      assert.equal(await dialog.getByRole("button", { name: "Save provider" }).isDisabled(), true);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+    } finally { await second.close(); }
+
+    await copilot.getByText(/The project now uses Claude Code/).waitFor();
+    assert.equal(await draft.isEditable(), false);
+    assert.equal((await draft.inputValue()).trim(), "Explain");
+    await copilot.getByRole("button", { name: "Remove sample.bin" }).waitFor();
+    await copilot.getByRole("button", { name: "Start a Claude Code chat" }).click();
+    const claude = page.getByRole("region", { name: "Claude Code chat" });
+    const saved = claude.getByRole("combobox", { name: "Saved chats" });
+    await saved.waitFor();
+    assert.notEqual(await saved.inputValue(), original);
+    assert.equal(await claude.getByRole("textbox").inputValue(), "");
+    await saved.selectOption(original);
+    await copilot.getByText(/The project now uses Claude Code/).waitFor();
+  }, env);
+  await withBoard(repo, async page => {
+    await page.getByRole("textbox", { name: "Message Claude Code" }).waitFor();
+    assert.equal(await page.getByRole("region", { name: "Project chat setup" }).count(), 0);
+  }, env);
+});
+
+test("opens a chat with the new project provider and can still stop the previous provider's run", async t => {
+  const repo = await fixture(t);
+  await createChange(repo, "SHOP-8-checkout", "Checkout");
+  const env = { ...await peerEnvironment(t), XDG_STATE_HOME: await fixture(t) };
+  await withBoard(repo, async page => {
+    const setup = page.getByRole("region", { name: "Project chat setup" });
+    await setup.getByRole("radio", { name: "Codex" }).check();
+    await setup.getByRole("button", { name: "Save provider" }).click();
+    const codex = page.getByRole("region", { name: "Codex chat" });
+    await codex.getByRole("textbox").fill("Wait for stop");
+    await codex.getByRole("button", { name: "Send message" }).click();
+    await codex.getByText("Waiting for interruption.", { exact: true }).waitFor();
+    const original = await codex.getByRole("combobox", { name: "Saved chats" }).inputValue();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Project settings" });
+    await settings.getByRole("radio", { name: "GitHub Copilot" }).check();
+    await settings.getByRole("button", { name: "Save provider" }).click();
+    await codex.getByText(/The project now uses GitHub Copilot/).waitFor();
+    await codex.getByRole("button", { name: "New chat", exact: true }).click();
+    const copilot = page.getByRole("region", { name: "GitHub Copilot chat" });
+    await copilot.getByRole("combobox", { name: "Saved chats" }).selectOption(original);
+    await codex.getByRole("button", { name: "Stop", exact: true }).click();
+    await codex.getByText("Chat stopped", { exact: true }).waitFor();
+    assert.equal(await codex.getByRole("button", { name: "Send message" }).isDisabled(), true);
   }, env);
 });

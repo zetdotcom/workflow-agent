@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "./chat";
+import { api } from "./api";
 
 type Status = "unavailable" | "ready" | "outdated";
 

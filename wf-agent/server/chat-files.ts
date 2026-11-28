@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 import { open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { ChatError, displayText, type WorkflowAction } from "./chat-model.js";
+import { ChatError, displayText, type BoardSelection, type WorkflowAction } from "./chat-model.js";
 import { contextPath } from "./model.js";
 import { documentDigest, readBoard } from "./repository.js";
 import { journalMatches, prJournal, reviewedCheckpoint } from "./pr-journal.js";
 import { scenarioHeadings } from "./specification.js";
+import { readPublicPage } from "./repository-text.js";
 
 const git = promisify(execFile);
 
@@ -25,13 +27,13 @@ export class RepositoryFiles {
 
   async file(name: string) {
     if (!name || name.includes("\0") || isAbsolute(name) || (process.platform === "win32" && name.includes(":")) ||
-        name.split(/[/\\]/).some(part => part === ".." || part.toLowerCase() === ".git")) throw new ChatError(400, "Choose a file inside this repository.");
+        name.split(/[/\\]/).some(part => part === ".." || part.toLowerCase() === ".git")) throw new ChatError(400, "Choose a file inside this repository: " + name);
     const path = await realpath(resolve(this.root, name)).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") throw new ChatError(404, "File no longer exists: " + name);
       if (error.code === "ELOOP") throw new ChatError(400, "Cannot follow a circular link: " + name);
       throw error;
     });
-    if (outside(relative(this.root, path)) || !(await stat(path)).isFile()) throw new ChatError(400, "Choose a regular file inside this repository.");
+    if (outside(relative(this.root, path)) || !(await stat(path)).isFile()) throw new ChatError(400, "Choose a regular file inside this repository: " + name);
     return path;
   }
 
@@ -72,15 +74,52 @@ export class RepositoryFiles {
       .sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b)).slice(0, 30);
   }
 
-  async read(name: string, offset = 0) {
+  private async bytes(name: string, offset: number, length: number) {
     const handle = await open(await this.file(name), "r");
     try {
-      const page = Buffer.alloc(24_576);
-      const { bytesRead } = await handle.read(page, 0, page.length, offset);
-      if (page.subarray(0, bytesRead).includes(0)) throw new ChatError(400, "Binary file: " + name);
+      const page = Buffer.alloc(length);
+      let used = 0;
+      while (used < length) {
+        const { bytesRead } = await handle.read(page, used, length - used, offset + used);
+        if (bytesRead === 0) break;
+        used += bytesRead;
+      }
+      const bytes = page.subarray(0, used);
+      if (bytes.includes(0)) throw new ChatError(400, "Binary file: " + name);
       const size = (await handle.stat()).size;
-      return { path: name, text: displayText(page.toString("utf8", 0, bytesRead)), nextOffset: offset + bytesRead < size ? offset + bytesRead : null };
+      return { bytes, nextOffset: offset + used < size ? offset + used : null };
     } finally { await handle.close(); }
+  }
+
+  async read(name: string, offset = 0, signal?: AbortSignal) {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new ChatError(400, "Invalid file offset.");
+    const handle = await open(await this.file(name), "r");
+    try { return await readPublicPage(handle, name, offset, signal); }
+    finally { await handle.close(); }
+  }
+
+  async discussionFiles(selection: BoardSelection | undefined, attachments: string[]) {
+    const paths = new Set<string>();
+    if (selection) {
+      const board = await readBoard(this.root);
+      const change = board.changes.find(item => item.id === selection.change);
+      const ticket = change?.tickets.find(item => item.id === selection.ticket);
+      const archive = board.archive.find(item => "archived " + item.folder === selection.change);
+      if (change && (!selection.ticket || ticket)) paths.add(contextPath(change, ticket));
+      else if (archive && !selection.ticket) paths.add(".workflow/archive/" + archive.folder + "/SUMMARY.md");
+      else throw new ChatError(409, "The selected board item has moved. Reopen it before sending.");
+    }
+    for (const path of attachments) paths.add(path);
+    const documents: { path: string; text: string }[] = [];
+    let remaining = 96 * 1024;
+    for (const path of paths) {
+      const { bytes, nextOffset } = await this.bytes(path, 0, remaining + 1);
+      if (bytes.length > remaining || nextOffset !== null) throw new ChatError(413, "The selected files exceed 96 KiB at " + path + ". Choose smaller files.");
+      if (!isUtf8(bytes)) throw new ChatError(400, "Choose a UTF-8 text file: " + path);
+      remaining -= bytes.length;
+      documents.push({ path, text: displayText(bytes.toString("utf8")) });
+    }
+    return documents;
   }
 }
 
@@ -97,6 +136,12 @@ function destination(address: string) {
   const url = new URL(address);
   url.username = ""; url.password = ""; url.search = ""; url.hash = "";
   return displayText(url.href);
+}
+
+export async function ticketPlanIdentities(files: RepositoryFiles, directory: string) {
+  const paths = await Promise.all(["SPEC.md", "PLAN.md"].map(name => files.file(directory + "/" + name)));
+  const { stdout } = await git("git", ["hash-object", "--", ...paths], { cwd: files.root, windowsHide: true });
+  return stdout.trim().split(/\s+/);
 }
 
 export async function prepareAction(files: RepositoryFiles, command: WorkflowAction["command"], changeId: string, ticketId: string, reason: string, requestedRemote?: string, requestedTarget?: string): Promise<WorkflowAction> {
@@ -146,16 +191,22 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
     const gitValue = (args: string[]) => repositoryGit(files.root, args);
     const [branch, head, identities, gitRoot] = await Promise.all([
       gitValue(["branch", "--show-current"]), gitValue(["rev-parse", "--verify", "HEAD"]),
-      gitValue(["hash-object", "--", directory + "/SPEC.md", directory + "/PLAN.md"]), gitValue(["rev-parse", "--show-toplevel"])
+      ticketPlanIdentities(files, directory), gitValue(["rev-parse", "--show-toplevel"])
     ]);
     if (await realpath(gitRoot) !== files.root) throw new ChatError(422, "Run wf-agent from the Git repository root to prepare or publish a ticket.");
     if (!branch) throw new ChatError(422, "Select the intended Git branch before preparing or publishing a ticket.");
     action.branch = branch;
     action.head = head;
-    [action.specIdentity, action.planIdentity] = identities.split(/\s+/);
+    [action.specIdentity, action.planIdentity] = identities;
+    action.baselineHead = head;
     const metadata = stage === "In Progress" ? await ticketJournal(files, directory) : undefined;
-    if (metadata && !journalMatches(metadata, action)) {
-      throw new ChatError(422, "The recorded run does not match this branch, specification, and plan. Review the ticket before resuming.");
+    if (metadata) {
+      if (!journalMatches(metadata, action) || typeof metadata.baseline_head !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(metadata.baseline_head)) {
+        throw new ChatError(422, "The recorded run does not match this branch, specification, and plan. Review the ticket before resuming.");
+      }
+      try { await gitValue(["merge-base", "--is-ancestor", metadata.baseline_head, head]); }
+      catch { throw new ChatError(422, "The recorded baseline is missing from this branch's history. Review the ticket before resuming."); }
+      action.baselineHead = metadata.baseline_head;
     }
     if (command === "prepare-pr") {
       if (metadata && (reviewedCheckpoint(metadata) || !/^(preflight|phase-[1-9][0-9]*|final-verification|review|review-repair|blocked)$/.test(String(metadata.state)))) {
@@ -168,6 +219,7 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
         throw new ChatError(422, "Create PR requires a completed, verified preparation checkpoint.");
       }
       if (metadata.reviewed_head !== head) throw new ChatError(409, "The working branch no longer points to the reviewed commit.");
+      action.deliveryKind = metadata.delivery_kind === "draft" ? "draft" : "ready";
       const remoteNames = (await gitValue(["remote"])).split(/\r?\n/).filter(Boolean);
       const remote = requestedRemote || (remoteNames.length === 1 ? remoteNames[0] : await gitValue(["for-each-ref", "--format=%(push:remotename)", "refs/heads/" + branch]));
       if (!remoteNames.includes(remote)) throw new ChatError(422, "Choose a configured delivery remote in board chat.");

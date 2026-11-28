@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { workflowDocument } from "./provider-tools-project.mjs";
 
 const send = packet => process.stdout.write(JSON.stringify(packet) + "\n");
 const pending = new Map();
@@ -19,7 +20,7 @@ async function writeJournal(dir, action, state, head) {
   const prepared = state === "ready-for-pr" || publishing || delivered;
   const lines = ["---", "created: 2026-11-26", "updated: 2026-11-26", "state: " + state,
     "spec_identity: " + action.specIdentity, "plan_identity: " + action.planIdentity,
-    "baseline_head: " + (action.baseline ?? action.approvedHead), "baseline_branch: " + action.branch,
+    "baseline_head: " + action.baselineHead, "baseline_branch: " + action.branch,
     "baseline_paths_fingerprint: test-paths", "active_phase: " + (prepared ? 0 : 1), "completed_phases: " + (prepared ? 1 : 0),
     "phase_attempts: 1", "review_cycle: 1", "delivery_kind: " + (prepared ? "ready" : "none"),
     "runtime_limitation_recorded: no", "completion_recorded: " + (delivered ? "yes" : "no"), "push_result: " + (delivered || publishing ? "success" : "none")];
@@ -136,17 +137,17 @@ async function turn(params, turnId) {
         const dir = join(root, "3.in-progress", action.ticket);
         if (git("rev-parse", "HEAD") !== action.approvedHead) throw new Error("Fixture received a stale publication approval");
         const prepared = await readFile(join(dir, "TO-PR.md"), "utf8");
-        const baseline = prepared.match(/^baseline_head: (.+)$/m)?.[1];
         const existing = /^pr_url: /m.test(prepared);
         if (!existing) await record({ event: "fixture-pr-created", ticket: action.ticket });
         if (action.ticket === "004-resume" && !existing) {
-          await writeJournal(dir, { ...action, baseline }, "delivery", action.approvedHead);
+          await writeJournal(dir, action, "delivery", action.approvedHead);
           failure = "Publication was interrupted after the PR was recorded.";
         } else {
-          await writeJournal(dir, { ...action, baseline }, "delivered-to-review", action.approvedHead);
+          await writeJournal(dir, action, "delivered-to-review", action.approvedHead);
+          await writeFile(join(dir, "PROGRESS.md"), workflowDocument("# Progress\n\nVerified and published the reviewed commit."));
           await mkdir(join(root, "4.done"), { recursive: true });
           await rename(dir, join(root, "4.done", action.ticket));
-          await writeFile(join(root, "STATUS.md"), "# Checkout\n\n- " + action.ticket + " — Done");
+          await writeFile(join(root, "STATUS.md"), workflowDocument("# Checkout\n\n- " + action.ticket + " — Done"));
           text = "The approved reviewed commit was published.";
         }
       }

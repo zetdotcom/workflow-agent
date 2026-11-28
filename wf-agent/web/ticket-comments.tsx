@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { commentSections, type Document, type TicketComment } from "../server/model";
-import { api } from "./chat";
+import { api } from "./api";
 
 export function TicketComments({ document, change, ticket }: { document: Document; change: string; ticket: string }) {
   const [comments, setComments] = useState<TicketComment[]>([]);

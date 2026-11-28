@@ -2,7 +2,7 @@
 
 ## Goal
 
-A developer can open a Kanban board from the terminal, see where work stands in the current repository, discuss a ticket with Codex, and authorize a workflow action from the board.
+A developer can open a Kanban board from the terminal, see where work stands in the current repository, discuss a ticket and authorize a workflow using the project's selected chat provider.
 
 ## Technology
 
@@ -47,7 +47,9 @@ A developer can leave the board open beside their terminal, see a change advance
 
 ## Board chats
 
-The bottom-centered composer opens a board-owned local Codex conversation. A developer can start another chat explicitly and revisit saved chats. The `@` picker searches repository files and prioritizes the current board selection. The agent uses named project tools for file lookup, discussion, workflow status, and PR delivery.
+First-open setup offers Codex, Claude Code and GitHub Copilot. The board saves the provider outside Git for the local project and loads it on subsequent visits. Settings changes the provider for new conversations. A developer can revisit each saved chat and resume it with its original provider.
+
+The `@` picker searches repository files and prioritizes the current board selection. Claude and Copilot receive the selected board document and attached text for discussion. All three providers can use the board's repository lookup, file read and workflow proposal tools. Approval starts a separate session with the conversation's provider. Claude and Copilot can execute approved actions on machines without Codex installed.
 
 A workflow preview identifies the resolved change, ticket, and reason. Preparation previews the approved specification and plan. Card actions and board chat ask for separate publication approval after preparation, showing the reviewed commit, target branch, and commit range. Terminal `wf to-pr` runs preparation and publication in one invocation. The activity history records the actual tool calls, public summaries, file diffs, errors, and delivery evidence.
 

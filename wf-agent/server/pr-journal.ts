@@ -13,5 +13,6 @@ export function journalMatches(journal: Record<string, unknown>, action: Workflo
 export function reviewedCheckpoint(journal: Record<string, unknown>) {
   return typeof journal.reviewed_head === "string" && /^([a-f0-9]{40}|[a-f0-9]{64})$/.test(journal.reviewed_head) &&
     journal.active_phase === "0" && /^[1-9]\d*$/.test(String(journal.completed_phases)) &&
-    journal.delivery_kind === "ready" && journal.runtime_limitation_recorded === "no";
+    ((journal.delivery_kind === "ready" && journal.runtime_limitation_recorded === "no") ||
+     (journal.delivery_kind === "draft" && journal.runtime_limitation_recorded === "yes"));
 }
