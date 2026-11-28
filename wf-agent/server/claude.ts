@@ -34,7 +34,7 @@ function argumentsFor(turn: ProviderTurn, id: string) {
     "--tools", workflow ? tools.join(",") : "", "--permission-mode", workflow ? "default" : "dontAsk",
     ...(workflow ? ["--permission-prompt-tool", "stdio", "--add-dir", workflow.skillDirectory] : ["--allowedTools", ...tools]),
     "--system-prompt", workflow
-      ? "Carry out the authorized workflow using the supplied wf skill and repository instructions. Honor each board permission decision. For to-pr, dispatch a fresh general-purpose agent for each implementation or repair and a fresh Explore agent for independent read-only review. Await their results."
+      ? "Carry out only the authorized board action using the supplied wf skill and repository instructions. Honor each permission decision. During preparation, dispatch a fresh general-purpose agent for each implementation or repair and a fresh Explore agent for independent read-only review. Await their results and stop at the reviewed checkpoint. Publication requires its own approval."
       : boardInstructions,
     turn.thread && !workflow ? "--resume" : "--session-id", id
   ];
@@ -145,7 +145,7 @@ export async function runClaude(turn: ProviderTurn): Promise<string> {
         send({ type: "control_response", response: { subtype: "success", request_id: event.request_id, response } });
       } else if (event.type === "system" && event.subtype === "init" && !initialized) {
         if (event.session_id !== id) throw new Error("Claude Code returned a different session. Start a new chat.");
-        verifyClaudeTools(event.tools, claudeTools(turn));
+        verifyClaudeTools(event.tools, claudeTools(turn), turn.workflow?.action.command);
         initialized = true;
         if (turn.workflow) callbacks.thread(id);
       } else if (event.type === "result" && !event.parent_tool_use_id) {

@@ -1,6 +1,6 @@
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { delimiter, dirname, join } from "node:path";
 import { ChatStore } from "../dist/server/chat-store.js";
@@ -21,18 +21,23 @@ export async function fixture(t) {
 
 export function commitWorkflowFixture(repository) {
   execFileSync("git", ["init", "--quiet"], { cwd: repository });
+  execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/feature/board"], { cwd: repository });
   execFileSync("git", ["add", ".workflow"], { cwd: repository });
   execFileSync("git", ["-c", "user.name=Board Test", "-c", "user.email=board@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test: create planned tickets"], { cwd: repository });
   const remote = join(repository, ".git", "board-test-remote.git");
   execFileSync("git", ["init", "--bare", "--quiet", remote], { cwd: repository });
   execFileSync("git", ["remote", "add", "origin", remote], { cwd: repository });
-  // The workflow action fixture represents a project whose maintainer has configured Codex.
-  const root = realpathSync(repository);
-  const store = new ChatStore(new ProjectState(root, realpathSync(join(root, ".git")), join(dirname(root), "state")), () => {});
-  try { store.setProvider("codex", null); } finally { store.close(); }
+  execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repository });
+  execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], { cwd: repository });
 }
 
-export async function peerEnvironment(t) {
+export async function peerEnvironment(t, repository) {
+  if (repository) {
+    const root = realpathSync(repository);
+    const project = existsSync(join(root, ".git")) ? realpathSync(join(root, ".git")) : root;
+    const store = new ChatStore(new ProjectState(root, project, join(dirname(root), "state")), () => {});
+    try { store.setProvider("codex", null); } finally { store.close(); }
+  }
   const program = fileURLToPath(new URL("codex-fixture.mjs", import.meta.url));
   const state = await fixture(t);
   const bin = join(state, "bin");

@@ -6,7 +6,11 @@ import remarkGfm from "remark-gfm";
 import { contextPath, stages, type Board, type Change, type Document, type Stage, type Ticket } from "../server/model";
 import { ChatDock } from "./chat";
 import { ProviderForm, SettingsDialog, useProjectSettings } from "./provider-settings";
+import { cardActions, type CardAction } from "../server/chat-model";
+import { api } from "./api";
 import { RichText } from "./rich-text";
+import { TicketComments } from "./ticket-comments";
+import { PlanExplanation } from "./plan-explanation";
 import "./style.css";
 
 const archivePath = "#/archive";
@@ -17,11 +21,12 @@ const stageIndex = (stage: Stage) => stages.indexOf(stage);
 const changeKey = (id: string) => /^[A-Za-z][A-Za-z0-9]*-\d+(?=-|$)/.exec(id)?.[0] ?? id;
 const ticketKey = (id: string) => id.split("-")[0];
 
-function TicketDocument({ document }: { document: Document }) {
+function TicketDocument({ document, change, ticket }: { document: Document; change: string; ticket: string }) {
   const [expanded, setExpanded] = useState(false);
   return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>{document.label}</summary>
     {expanded && <RichText text={document.markdown} />}
+    {expanded && document.revision && <TicketComments document={document} change={change} ticket={ticket} />}
   </details>;
 }
 
@@ -77,19 +82,65 @@ function ChangeCard({ change }: { change: Change }) {
 
 type PanelLinkHandler = React.MouseEventHandler<HTMLAnchorElement>;
 
-function TicketCard({ change, ticket, scoped, openPanel }: {
-  change: Change; ticket: Ticket; scoped: boolean; openPanel: PanelLinkHandler;
+type TicketAction = (command: CardAction, changeId: string, ticketId: string, reason?: string) => void;
+
+function primaryAction(ticket: Ticket): CardAction | undefined {
+  if (ticket.stage === "Draft") return "plan";
+  if (ticket.stage === "Done") return "reopen";
+  if (ticket.stage === "In Progress") {
+    if (ticket.readyToPublish) return "publish-pr";
+    if (ticket.runState && /^(preflight|phase-[1-9][0-9]*|final-verification|review|review-repair|blocked)$/.test(ticket.runState)) return "prepare-pr";
+  }
+  if (ticket.stage === "To Do") {
+    if (!ticket.documents.some(doc => doc.label === "Specification")) return "specify";
+    return ticket.planNeedsUpdate ? "plan" : "prepare-pr";
+  }
+}
+
+function TicketCard({ change, ticket, scoped, openPanel, runAction, actionPending }: {
+  change: Change; ticket: Ticket; scoped: boolean; openPanel: PanelLinkHandler; runAction: TicketAction; actionPending: boolean;
 }) {
   const parent = changePath(change.id);
+  const [reopeningReason, setReopeningReason] = useState<string>();
   const ticketBase = scoped ? parent + "/tickets" : ticketsPath + "/" + encodeURIComponent(change.id);
+  const primary = primaryAction(ticket);
+  const canComplete = ticket.stage === "In Progress" && ticket.documents.some(doc => doc.label === "Progress") &&
+    (!ticket.runState || ["ready-for-pr", "reopened"].includes(ticket.runState));
+  const secondary = ticket.stage === "Draft" ? "specify" : canComplete ? "complete" : undefined;
+  const title = primary === "prepare-pr" && ticket.stage === "In Progress" ? "Resume implementation"
+    : primary === "plan" && ticket.stage === "To Do" ? "Update plan" : primary ? cardActions[primary].title : "";
   return <article className="card ticket-card">
     <h3><a className="ticket-link" href={ticketBase + "/" + encodeURIComponent(ticket.id)} onClick={openPanel}>
       <code>{ticketKey(ticket.id)}</code>
       {ticket.title}
     </a></h3>
-    <a className="parent-link" href={parent} aria-label={"Parent change " + changeKey(change.id)}>
-      <code>{changeKey(change.id)}</code>
-    </a>
+    <div className="ticket-card-footer">
+      <a className="parent-link" href={parent} aria-label={"Parent change " + changeKey(change.id)}>
+        <code>{changeKey(change.id)}</code>
+      </a>
+      {primary && reopeningReason === undefined && <button type="button" className="ticket-action" disabled={actionPending}
+        onClick={() => primary === "reopen" ? setReopeningReason("") : runAction(primary, change.id, ticket.id)}>{title}</button>}
+      {secondary && <details className="ticket-action-menu">
+        <summary aria-label="More ticket actions">⋯</summary>
+        <button type="button" className="ticket-action" disabled={actionPending}
+          onClick={event => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            runAction(secondary, change.id, ticket.id);
+          }}>{cardActions[secondary].title}</button>
+      </details>}
+    </div>
+    {ticket.stage === "Done" && reopeningReason !== undefined && <form className="ticket-reopen" onSubmit={event => {
+      event.preventDefault();
+      if (!reopeningReason.trim() || actionPending) return;
+      runAction("reopen", change.id, ticket.id, reopeningReason);
+      setReopeningReason(undefined);
+    }}>
+      <label>Reason for reopening
+        <textarea rows={2} maxLength={1000} value={reopeningReason} onChange={event => setReopeningReason(event.target.value)} autoFocus />
+      </label>
+      <div><button className="ticket-action" type="submit" disabled={actionPending || !reopeningReason.trim()}>Reopen ticket</button>
+        <button className="ticket-action" type="button" onClick={() => setReopeningReason(undefined)}>Cancel</button></div>
+    </form>}
   </article>;
 }
 
@@ -138,6 +189,9 @@ function App() {
   const [setupDeferred, setSetupDeferred] = useState(false);
   const [chatHost, setChatHost] = useState<HTMLDivElement | null>(null);
   const [hash, setHash] = useState(location.hash);
+  const [actionChat, setActionChat] = useState<string>();
+  const [actionError, setActionError] = useState("");
+  const [actionPending, setActionPending] = useState(false);
   useEffect(() => {
     const update = () => setHash(location.hash);
     window.addEventListener("hashchange", update);
@@ -165,6 +219,17 @@ function App() {
     history.pushState({ panelFrom: location.hash }, "", event.currentTarget.href);
     setHash(location.hash);
   }
+
+  const runAction: TicketAction = (command, change, ticket, reason) => {
+    if (actionPending) return;
+    if (!settings.provider) { setSettingsOpen(true); return; }
+    setActionPending(true);
+    setActionError("");
+    void api<{ id: string }>("chats", { expectedProvider: settings.provider, action: { command, change, ticket, reason } })
+      .then(response => setActionChat(response.id))
+      .catch(cause => setActionError(cause instanceof Error ? cause.message : "Could not start the ticket action."))
+      .finally(() => setActionPending(false));
+  };
 
   useEffect(() => {
     document.title = title + (board ? " · " + board.repository : "") + " · wf-agent";
@@ -196,6 +261,7 @@ function App() {
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      {actionError && <p className="error" role="alert">{actionError}</p>}
       {settings.error && !settingsOpen && <div className="error" role="alert">{settings.error} <button type="button" onClick={settings.refresh}>Retry settings</button></div>}
       {!board && !error && <p>Reading workflow…</p>}
       {board && !archive && !showTickets && <Lanes items={board.changes} emptyLabel="No changes"
@@ -205,7 +271,7 @@ function App() {
         {ticketId && !ticket && <p className="board-message">This ticket is no longer on the board.</p>}
         <Lanes items={ticketCards} emptyLabel="No tickets"
           renderCard={item => <TicketCard key={JSON.stringify([item.change.id, item.ticket.id])}
-            change={item.change} ticket={item.ticket} scoped={scoped} openPanel={openPanel} />} />
+            change={item.change} ticket={item.ticket} scoped={scoped} openPanel={openPanel} runAction={runAction} actionPending={actionPending} />} />
       </>}
       {board && scoped && !change && <p className="board-message">This change is no longer on the board.</p>}
       {board && archive && <section className="archive-list" aria-label="Archived changes">
@@ -225,8 +291,23 @@ function App() {
       <StageLabel stage={ticket.stage} />
       {([["Goal", ticket.goal], ["Scope", ticket.scope], ["Delivery criteria", ticket.criteria]] as const).map(([label, value]) =>
         value && <section key={label}><h3>{label}</h3><RichText text={value} /></section>)}
-      <section><h3>Documents</h3>{ticket.documents.map(doc =>
-        <TicketDocument key={doc.label} document={doc} />)}</section>
+      <section><h3>Documents</h3>
+        <div className="ticket-document-actions">
+          {(ticket.stage === "Draft" || ticket.stage === "To Do") && <button className="ticket-action" type="button" disabled={actionPending}
+            onClick={() => runAction("specify", change.id, ticket.id)}>Generate spec</button>}
+          {ticket.stage === "To Do" && ticket.planNeedsUpdate && <button className="ticket-action" type="button" disabled={actionPending}
+            onClick={() => runAction("plan", change.id, ticket.id)}>Update plan</button>}
+          {ticket.stage === "To Do" && !ticket.planNeedsUpdate && ["Plan", "Plan brief"].every(label => ticket.documents.some(doc => doc.label === label)) &&
+            <button className="ticket-action" type="button" disabled={actionPending}
+              onClick={() => runAction("plan-review", change.id, ticket.id)}>Review plan</button>}
+          {ticket.documents.some(doc => doc.label === "Plan") && <PlanExplanation change={change.id} ticket={ticket.id}
+            revision={chatRevision + "/" + ticket.documents.find(doc => doc.label === "Plan")?.revision + "/" + ticket.documents.find(doc => doc.label === "Plan brief")?.markdown}
+            eligible={ticket.stage === "To Do" && !ticket.planNeedsUpdate && ticket.documents.some(doc => doc.label === "Plan brief")}
+            pending={actionPending} generate={() => runAction("explain-plan", change.id, ticket.id)} />}
+        </div>
+        {ticket.stage === "To Do" && ticket.planNeedsUpdate && <p role="status">The plan needs to be updated for the confirmed specification.</p>}
+        {ticket.documents.map(doc => <TicketDocument key={doc.label} document={doc} change={change.id} ticket={ticket.id} />)}
+      </section>
     </Panel>}
     {record && <Panel chatHost={setChatHost} key={hash} title={record.title} id={changeKey(record.id)} close={archivePath}>
       <p className="archive-meta">{record.date} · {record.outcome}</p>
@@ -236,7 +317,7 @@ function App() {
       ? createPortal(<section aria-label="Project chat setup" className="chat-dock setup-dock">
         <ProviderForm provider={null} setup save={settings.save} close={() => setSetupDeferred(true)} />
       </section>, chatHost ?? document.body)
-      : board && settings.provider !== undefined && <ChatDock host={chatHost} revision={chatRevision} projectProvider={settings.provider}
+      : board && settings.provider !== undefined && <ChatDock host={chatHost} revision={chatRevision} projectProvider={settings.provider} actionChat={actionChat}
       openSettings={() => setSettingsOpen(true)} refreshSettings={settings.refresh}
       selectedPath={change ? contextPath(change, ticket || undefined) : record ? ".workflow/archive/" + record.folder + "/SUMMARY.md" : ""}
       selection={change ? { change: change.id, ticket: ticket ? ticket.id : undefined } : record ? { change: "archived " + record.folder } : undefined} />}

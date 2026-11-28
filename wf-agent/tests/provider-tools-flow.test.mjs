@@ -12,7 +12,7 @@ import { CopilotClient } from "@microsoft/copilot-sdk";
 import { chromium } from "playwright-core";
 import { startServer } from "../dist/server/server.js";
 import { commitWorkflowFixture, fixture } from "./fixture.mjs";
-import { plannedCheckout, workflowDocument } from "./provider-tools-project.mjs";
+import { plannedCheckout } from "./provider-tools-project.mjs";
 import { boardScenario, deliveryBlocker, draftPullRequest, examplePullRequest, permissionMarker, privateDiagnostic, reconciledStatus, ticketNames } from "./provider-tools-scenario.mjs";
 
 let browser;
@@ -191,7 +191,7 @@ for (const [provider, label] of [["claude", "Claude Code"], ["copilot", "GitHub 
     assert.equal((await decide(proposal, true)).status, 409);
     assert.equal((await request("settings", { provider, expectedProvider: other })).status, 200);
     const plan = join(change, "2.todo", ticketNames.ready, "PLAN.md");
-    await writeFile(plan, workflowDocument("# A newly edited scope requires another preview."));
+    await writeFile(plan, await readFile(plan, "utf8") + "\nA newly edited scope requires another preview.\n");
     assert.equal((await decide(proposal, true)).status, 409);
     assert.equal((await decide(proposal, false)).status, 202);
 
@@ -199,15 +199,28 @@ for (const [provider, label] of [["claude", "Claude Code"], ["copilot", "GitHub 
     const competing = await Promise.all([decide(proposal, true), decide(proposal, true)]);
     assert.deepEqual(competing.map(response => response.status).sort(), [202, 409]);
     view = await wait(item => !item.running);
+    async function authorizePublication(view, deliveryKind = "ready") {
+      assert(view.entries.some(entry => entry.title === "Ready for PR"));
+      assert.equal(view.proposal.command, "publish-pr");
+      assert.equal(view.proposal.deliveryKind, deliveryKind);
+      assert.equal(view.proposal.targetBranch, "main");
+      assert.equal(view.proposal.commitRange, view.proposal.targetHead + ".." + view.proposal.head);
+      assert.equal((await decide(view.proposal, true)).status, 202);
+      return wait(item => !item.running);
+    }
+    assert.equal(view.entries.filter(entry => entry.url).length, 0);
+    view = await authorizePublication(view);
     assert.equal(view.entries.filter(entry => entry.title === "PR published" && entry.url === examplePullRequest).length, 1);
     proposal = await propose("draft");
     assert.equal((await decide(proposal, true)).status, 202);
     view = await wait(item => !item.running);
+    view = await authorizePublication(view, "draft");
     assert.equal(view.entries.filter(entry => entry.title === "Draft PR published" && entry.url === draftPullRequest).length, 1);
     for (const invalid of ["unconfirmed", "wrong-head", "invalid-journal", "blocked"]) {
       proposal = await propose(invalid);
       assert.equal((await decide(proposal, true)).status, 202);
       view = await wait(item => !item.running);
+      view = await authorizePublication(view);
       assert.equal(view.entries.at(-1).title, "Workflow stopped");
       const error = invalid === "invalid-journal" ? /Workflow metadata validation failed\./ : /delivery is unconfirmed/i;
       assert.match(view.entries.at(-1).text, error);

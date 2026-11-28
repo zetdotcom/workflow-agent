@@ -8,7 +8,7 @@ const args = process.argv.slice(2);
 const argument = name => args[args.indexOf(name) + 1];
 const session = argument(args.includes("--resume") ? "--resume" : "--session-id");
 const workflow = args.includes("--permission-prompt-tool");
-const boardNames = ["find_files", "read_file", "wf_status", "wf_to_pr"];
+const boardNames = ["find_files", "read_file", "wf_status", "wf_prepare_pr", "wf_publish_pr"];
 const tools = workflow ? argument("--tools").split(",").map(name => name === "Agent" ? "Task" : name) : boardNames.map(name => "mcp__wfboard__" + name);
 const pending = new Map();
 const send = event => process.stdout.write(JSON.stringify(event) + "\n");

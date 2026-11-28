@@ -15,17 +15,18 @@ const prefix = "mcp__wfboard__";
 export function claudeTools(turn: ProviderTurn) {
   if (!turn.workflow) return boardNames.map(name => prefix + name);
   const action = turn.workflow.action;
-  if (action.command === "to-pr") return deliveryTools;
+  if (action.command === "prepare-pr") return deliveryTools;
+  if (action.command !== "status") return [...statusTools, "Bash", "AskUserQuestion"];
   return action.change === "all" || action.directory.startsWith(".workflow/changes/") ? statusTools : readTools;
 }
 
-export function verifyClaudeTools(inventory: unknown, expected: string[]) {
+export function verifyClaudeTools(inventory: unknown, expected: string[], command?: string) {
   // Claude's startup inventory uses Task for its Agent tool.
   const names = new Set(Array.isArray(inventory) ? inventory.map(name => name === "Task" ? "Agent" : name) : []);
   if (expected.includes("Agent")) {
     if (!names.has("Agent")) throw new Error("to-pr prerequisite unavailable: fresh-agent-dispatch");
-    if (!names.has("Bash")) throw new Error("to-pr prerequisite unavailable: pull-request-create");
   }
+  if (expected.includes("Bash") && !names.has("Bash")) throw new Error(command === "publish-pr" ? "to-pr prerequisite unavailable: pull-request-create" : "Claude Code needs Bash for local verification.");
   if (names.size !== expected.length || expected.some(name => !names.has(name))) {
     throw new Error("Claude Code did not provide the tools required for this board run. Check your Claude Code version and policies.");
   }

@@ -52,6 +52,9 @@ Routing behavior:
 3. **Natural language** (for example, "I want to start working on something"): infer and execute the command when one route clearly fits. Ask only when materially different commands remain plausible.
 4. **Unknown command**: show command menu. Do not guess an unsupported operation.
 
+For a board-host invocation carrying an authorized `prepare-pr` or `publish-pr` action, load `references/to-pr.md` and execute only the named step. Terminal `wf to-pr` runs those same steps in sequence.
+For an authorized board `reopen` action, load `references/complete.md` and use the explicit reopening flow with the supplied reason.
+
 Read only relevant command reference for current operation. Worktree-modified invocation may additionally read `references/worktree.md` before command reference. If operation changes during conversation, read new command reference before continuing.
 
 ## Storage Model

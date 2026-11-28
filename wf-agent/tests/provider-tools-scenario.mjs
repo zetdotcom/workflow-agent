@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { checkoutStatus, completeTestDelivery } from "./provider-tools-project.mjs";
+import { checkoutStatus, recordDeliveryStep } from "./provider-tools-project.mjs";
 
 export const changeName = "SHOP-8-checkout";
 export const ticketNames = {
@@ -28,7 +28,8 @@ export async function boardScenario({ input, cwd, tool, permission, provider }) 
   if (command) {
     const args = { change: changeName, reason: "Requested in the board chat." };
     if (ticketNames[command]) args.ticket = ticketNames[command];
-    const proposed = await tool(["status", "invalid-status"].includes(command) ? "wf_status" : "wf_to_pr", args);
+    const status = ["status", "invalid-status"].includes(command);
+    const proposed = await tool(status ? "wf_status" : "wf_prepare_pr", status ? args : { ...args, offerPublication: true });
     assert.equal(proposed.status, "awaiting_user_authorization");
     return "The proposal is ready to review.";
   }
@@ -41,11 +42,15 @@ export async function boardScenario({ input, cwd, tool, permission, provider }) 
     if (await permission(path, content)) await writeFile(path, content);
     return "The status request was handled.";
   }
-  assert.equal(action.command, "to-pr");
+  const draft = action.ticket === ticketNames.draft;
+  if (action.command === "prepare-pr") {
+    await recordDeliveryStep(cwd, action, { draft });
+    return "Local preparation is complete.";
+  }
+  assert.equal(action.command, "publish-pr");
   if (action.ticket === ticketNames.blocked) return deliveryBlocker + '\nTEST_PASSWORD="' + privateDiagnostic + '"';
   if (action.ticket !== ticketNames.unconfirmed) {
-    const draft = action.ticket === ticketNames.draft;
-    await completeTestDelivery(cwd, action, {
+    await recordDeliveryStep(cwd, action, {
       url: draft ? draftPullRequest : examplePullRequest, draft,
       head: action.ticket === ticketNames["wrong-head"] ? "1".repeat(40) : action.baselineHead,
       omitFingerprint: action.ticket === ticketNames["invalid-journal"]

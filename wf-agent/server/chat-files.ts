@@ -4,13 +4,18 @@ import { execFile } from "node:child_process";
 import { open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { parse } from "yaml";
 import { ChatError, displayText, type BoardSelection, type WorkflowAction } from "./chat-model.js";
 import { contextPath } from "./model.js";
-import { readBoard } from "./repository.js";
+import { documentDigest, readBoard } from "./repository.js";
+import { journalMatches, prJournal, reviewedCheckpoint } from "./pr-journal.js";
+import { scenarioHeadings } from "./specification.js";
 import { readPublicPage } from "./repository-text.js";
 
 const git = promisify(execFile);
+
+export async function repositoryGit(repository: string, args: string[]) {
+  return (await git("git", args, { cwd: repository, windowsHide: true })).stdout.trim();
+}
 
 function outside(path: string) {
   return !path || path === ".." || path.startsWith(".." + sep) || isAbsolute(path) || path.split(sep).some(part => part.toLowerCase() === ".git");
@@ -139,7 +144,7 @@ export async function ticketPlanIdentities(files: RepositoryFiles, directory: st
   return stdout.trim().split(/\s+/);
 }
 
-export async function prepareAction(files: RepositoryFiles, command: WorkflowAction["command"], changeId: string, ticketId: string, reason: string, requestedRemote?: string): Promise<WorkflowAction> {
+export async function prepareAction(files: RepositoryFiles, command: WorkflowAction["command"], changeId: string, ticketId: string, reason: string, requestedRemote?: string, requestedTarget?: string): Promise<WorkflowAction> {
   const board = await readBoard(files.root);
   const base = { id: randomUUID(), command, reason: displayText(reason) };
   if (command === "status" && !ticketId) {
@@ -160,17 +165,20 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
     }
   }
   const change = match(board.changes, changeId, "change");
-  const ticket = ticketId || command === "to-pr" ? match(change.tickets, ticketId, "ticket in " + change.id) : undefined;
+  const ticket = ticketId || command !== "status" ? match(change.tickets, ticketId, "ticket in " + change.id) : undefined;
   const document = contextPath(change, ticket);
   const directory = document.slice(0, document.lastIndexOf("/"));
   const stage = (ticket ?? change).stage;
   const hash = createHash("sha256").update(document);
   const action: WorkflowAction = { ...base, change: change.id, ticket: ticket?.id, stage, directory, fingerprint: "" };
-  if (command === "to-pr") {
-    if (stage !== "To Do" && stage !== "In Progress") throw new ChatError(422, "This ticket is " + stage + ". A new to-pr run needs a planned To Do ticket.");
-    const names = ["TICKET.md", "SPEC.md", "PLAN.md", "PLAN-BRIEF.md"];
-    if (stage === "In Progress") names.push("TO-PR.md");
-    for (const name of names) {
+  if (command === "prepare-pr" || command === "publish-pr") {
+    if (stage !== "In Progress" && (command !== "prepare-pr" || stage !== "To Do")) {
+      throw new ChatError(422, command === "prepare-pr" ? "Start preparation from a planned To Do ticket, or resume it in In Progress." : "Create PR requires reviewed work in In Progress.");
+    }
+    const spec = ticket?.documents.find(doc => doc.label === "Specification");
+    if (!spec || !scenarioHeadings(spec.markdown).length) throw new ChatError(422, "Generate and confirm a specification with observable behavior scenarios first.");
+    if (ticket?.planNeedsUpdate) throw new ChatError(422, "Update the plan so it covers the confirmed specification before continuing.");
+    for (const name of ["TICKET.md", "SPEC.md", "PLAN.md", "PLAN-BRIEF.md"]) {
       const bytes = await readFile(await files.file(directory + "/" + name));
       if (!bytes.toString("utf8").trim()) throw new ChatError(422, name + " is empty.");
       hash.update(name).update(createHash("sha256").update(bytes).digest());
@@ -179,41 +187,120 @@ export async function prepareAction(files: RepositoryFiles, command: WorkflowAct
     }
     const reviews = ticket?.documents.find(doc => doc.label === "Reviews")?.markdown ?? "";
     const latestPlanReview = reviews.split(/^###\s+Plan Review\b/im).slice(1).at(-1)?.split(/^###\s/m)[0];
-    if (latestPlanReview && /\*\*Verdict:\*\*\s*blocked\b/i.test(latestPlanReview)) throw new ChatError(422, "The latest plan review is blocked. Review REVIEWS.md before authorizing to-pr.");
-    const gitValue = async (args: string[]) => (await git("git", args, { cwd: files.root, windowsHide: true })).stdout.trim();
-    const [branch, head, identities, gitRoot, remotes] = await Promise.all([
+    if (latestPlanReview && /\*\*Verdict:\*\*\s*blocked\b/i.test(latestPlanReview)) throw new ChatError(422, "The latest plan review is blocked. Open Reviews for the reason.");
+    const gitValue = (args: string[]) => repositoryGit(files.root, args);
+    const [branch, head, identities, gitRoot] = await Promise.all([
       gitValue(["branch", "--show-current"]), gitValue(["rev-parse", "--verify", "HEAD"]),
-      ticketPlanIdentities(files, directory), gitValue(["rev-parse", "--show-toplevel"]), gitValue(["remote"])
+      ticketPlanIdentities(files, directory), gitValue(["rev-parse", "--show-toplevel"])
     ]);
-    if (await realpath(gitRoot) !== files.root) throw new ChatError(422, "Run wf-agent from the Git repository root to authorize to-pr.");
-    if (!branch) throw new ChatError(422, "Select the intended Git branch before authorizing to-pr.");
-    if (!remotes) throw new ChatError(422, "Configure a Git remote for PR delivery before authorizing to-pr.");
-    const remoteNames = remotes.split(/\r?\n/);
-    const remote = requestedRemote || (remoteNames.length === 1 ? remoteNames[0] : await gitValue(["for-each-ref", "--format=%(push:remotename)", "refs/heads/" + branch]));
-    if (!remoteNames.includes(remote)) throw new ChatError(422, "Ask the user which delivery remote to use: " + remoteNames.join(", "));
-    const urls = await gitValue(["remote", "get-url", "--push", "--all", "--", remote]);
-    action.remote = remote;
-    action.destinations = urls.split(/\r?\n/).map(destination);
-    [action.specIdentity, action.planIdentity] = identities;
-    action.baselineHead = head;
-    if (stage === "In Progress") {
-      const journal = await readFile(await files.file(directory + "/TO-PR.md"), "utf8");
-      const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(journal);
-      const metadata = header && parse(header[1], { schema: "failsafe" });
-      if (metadata?.spec_identity !== action.specIdentity || metadata?.plan_identity !== action.planIdentity || metadata?.baseline_branch !== branch ||
-          typeof metadata.baseline_head !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(metadata.baseline_head)) {
-        throw new ChatError(422, "The recorded to-pr run does not match this branch, specification, and plan. Review the ticket before resuming.");
-      }
-      try { await gitValue(["merge-base", "--is-ancestor", metadata.baseline_head, head]); }
-      catch { throw new ChatError(422, "The recorded to-pr baseline is missing from this branch's history. Review the ticket before resuming."); }
-      action.baselineHead = metadata.baseline_head;
-    }
+    if (await realpath(gitRoot) !== files.root) throw new ChatError(422, "Run wf-agent from the Git repository root to prepare or publish a ticket.");
+    if (!branch) throw new ChatError(422, "Select the intended Git branch before preparing or publishing a ticket.");
     action.branch = branch;
     action.head = head;
-    hash.update(JSON.stringify([branch, head, remote, urls, reviews, action.specIdentity, action.planIdentity]));
+    [action.specIdentity, action.planIdentity] = identities;
+    action.baselineHead = head;
+    const metadata = stage === "In Progress" ? await ticketJournal(files, directory) : undefined;
+    if (metadata) {
+      if (!journalMatches(metadata, action) || typeof metadata.baseline_head !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(metadata.baseline_head)) {
+        throw new ChatError(422, "The recorded run does not match this branch, specification, and plan. Review the ticket before resuming.");
+      }
+      try { await gitValue(["merge-base", "--is-ancestor", metadata.baseline_head, head]); }
+      catch { throw new ChatError(422, "The recorded baseline is missing from this branch's history. Review the ticket before resuming."); }
+      action.baselineHead = metadata.baseline_head;
+    }
+    if (command === "prepare-pr") {
+      if (metadata && (reviewedCheckpoint(metadata) || !/^(preflight|phase-[1-9][0-9]*|final-verification|review|review-repair|blocked)$/.test(String(metadata.state)))) {
+        throw new ChatError(422, "The ticket is past preparation. Use Create PR for reviewed work.");
+      }
+      action.remote = requestedRemote;
+      action.targetBranch = requestedTarget;
+    } else {
+      if (!metadata || !["ready-for-pr", "delivery", "blocked"].includes(String(metadata.state)) || !reviewedCheckpoint(metadata) || metadata.completion_recorded !== "no") {
+        throw new ChatError(422, "Create PR requires a completed, verified preparation checkpoint.");
+      }
+      if (metadata.reviewed_head !== head) throw new ChatError(409, "The working branch no longer points to the reviewed commit.");
+      action.deliveryKind = metadata.delivery_kind === "draft" ? "draft" : "ready";
+      const remoteNames = (await gitValue(["remote"])).split(/\r?\n/).filter(Boolean);
+      const remote = requestedRemote || (remoteNames.length === 1 ? remoteNames[0] : await gitValue(["for-each-ref", "--format=%(push:remotename)", "refs/heads/" + branch]));
+      if (!remoteNames.includes(remote)) throw new ChatError(422, "Choose a configured delivery remote in board chat.");
+      const remotePrefix = "refs/remotes/" + remote + "/";
+      let targetBranch = requestedTarget;
+      if (!targetBranch) {
+        const ref = await gitValue(["symbolic-ref", "--quiet", remotePrefix + "HEAD"])
+          .catch(() => { throw new ChatError(422, "Choose the target branch in board chat or configure the remote's default branch."); });
+        if (!ref.startsWith(remotePrefix)) throw new ChatError(422, "The default target does not belong to the delivery remote.");
+        targetBranch = ref.slice(remotePrefix.length);
+      }
+      if (!targetBranch || targetBranch === "HEAD") throw new ChatError(422, "Choose a named target branch.");
+      const targetRef = remotePrefix + targetBranch;
+      const [targetHead, urls] = await Promise.all([
+        gitValue(["rev-parse", "--verify", targetRef + "^{commit}"])
+          .catch(() => { throw new ChatError(422, "The selected target branch is unavailable locally. Fetch it before publishing."); }),
+        gitValue(["remote", "get-url", "--push", "--all", "--", remote])
+      ]);
+      if (branch === targetBranch) throw new ChatError(422, "Choose a target branch different from the reviewed source branch.");
+      if (metadata.pr_url && (metadata.publication_remote !== remote || metadata.target_branch !== targetBranch || metadata.target_head !== targetHead)) {
+        throw new ChatError(409, "The recorded PR uses a different publication destination or target commit. Review the delivery journal.");
+      }
+      action.remote = remote;
+      action.targetBranch = targetBranch;
+      action.targetHead = targetHead;
+      action.commitRange = targetHead + ".." + head;
+      action.destinations = urls.split(/\r?\n/).map(destination);
+      hash.update(urls);
+    }
+    hash.update(JSON.stringify([branch, head, action.remote, action.targetBranch, action.targetHead, reviews, metadata, action.specIdentity, action.planIdentity]));
+  } else if (command === "complete" || command === "reopen") {
+    if (command === "complete" && stage !== "In Progress") throw new ChatError(422, "Mark Done requires an In Progress ticket.");
+    if (command === "reopen" && stage !== "Done") throw new ChatError(422, "Reopen requires a Done ticket.");
+    const progress = ticket?.documents.find(doc => doc.label === "Progress");
+    if (!progress) throw new ChatError(422, "The ticket needs a progress log and recorded verification.");
+    if (command === "complete" && ticket?.runState && !["ready-for-pr", "reopened"].includes(ticket.runState)) {
+      throw new ChatError(422, "Resolve the active workflow run before completing the ticket locally.");
+    }
+    action.progressBefore = progress.markdown;
+    for (const name of ["TICKET.md", "PLAN.md", "PLAN-BRIEF.md", "PROGRESS.md"]) {
+      hash.update(name).update("\0").update(await readFile(await files.file(directory + "/" + name)));
+    }
+    const optional = [["Specification", "SPEC.md"], ["Reviews", "REVIEWS.md"], ["PR delivery", "TO-PR.md"]];
+    for (const [label, name] of optional) {
+      if (ticket?.documents.some(doc => doc.label === label)) {
+        hash.update(name).update("\0").update(await readFile(await files.file(directory + "/" + name)));
+      }
+    }
+  } else if (command !== "status") {
+    if (command !== "plan-review" && stage !== "Draft" && stage !== "To Do") throw new ChatError(422, "Choose a Draft or To Do ticket for this action.");
+    if (command === "plan" && stage === "To Do" && !ticket?.planNeedsUpdate) throw new ChatError(422, "This To Do ticket does not need a plan update.");
+    if ((command === "plan-review" || command === "explain-plan") && stage !== "To Do") throw new ChatError(422, "This action requires a To Do ticket.");
+    if (command === "plan-review" && ticket?.planNeedsUpdate) throw new ChatError(422, "Update the plan for the confirmed specification before requesting review.");
+    if (command === "explain-plan" && ticket?.planNeedsUpdate) throw new ChatError(422, "Update the plan for the confirmed specification before generating an explanation.");
+    const inputs = [document, contextPath(change)];
+    const currentSpec = ticket?.documents.find(item => item.label === "Specification");
+    if (currentSpec) {
+      inputs.push(directory + "/SPEC.md");
+      action.specDigest = documentDigest(currentSpec.markdown);
+    }
+    if (stage === "To Do" && command !== "plan-review") {
+      inputs.push(directory + "/PLAN.md", directory + "/PLAN-BRIEF.md");
+    }
+    if (command === "specify") action.spec = currentSpec?.markdown;
+    if (command === "plan-review") {
+      inputs.push(directory + "/PLAN.md", directory + "/PLAN-BRIEF.md");
+      action.plan = displayText(ticket?.documents.find(item => item.label === "Plan")?.markdown ?? "");
+      action.brief = displayText(ticket?.documents.find(item => item.label === "Plan brief")?.markdown ?? "");
+      action.reviews = displayText(ticket?.documents.find(item => item.label === "Reviews")?.markdown ?? "");
+      if (!action.plan || !action.brief) throw new ChatError(422, "Generate a plan and plan brief before requesting a review.");
+      if (action.reviews) inputs.push(directory + "/REVIEWS.md");
+    }
+    for (const path of inputs) hash.update(path).update("\0").update(await readFile(await files.file(path)));
   } else {
     await files.file(document);
   }
   action.fingerprint = hash.digest("hex");
   return action;
+}
+
+export async function ticketJournal(files: RepositoryFiles, directory: string) {
+  const source = await readFile(await files.file(directory + "/TO-PR.md"), "utf8");
+  return prJournal(/^---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1]);
 }

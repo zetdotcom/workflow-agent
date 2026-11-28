@@ -59,7 +59,7 @@ test("Copilot starts and resumes only the bound session with the same read-only 
   for (const config of [created, resumed]) {
     assert.equal(config.workingDirectory, tmpdir());
     assert.equal(config.enableConfigDiscovery, false);
-    assert.deepEqual(config.tools.availableTools, ["custom:find_files", "custom:read_file", "custom:wf_status", "custom:wf_to_pr"]);
+    assert.deepEqual(config.tools.availableTools, ["custom:find_files", "custom:read_file", "custom:wf_status", "custom:wf_prepare_pr", "custom:wf_publish_pr"]);
     assert.equal(config.permissions.mode, "manual");
     const caller = { sessionId: peer.session.sessionId };
     assert.deepEqual(await config.permissions.onRequest({ kind: "shell" }, caller), { kind: "reject" });
@@ -157,7 +157,7 @@ test("a native status run uses the checkout, prompts only for eligible writes an
 
 test("to-pr preflights native capabilities, binds permission responses and records actual worker progress", async t => {
   const peer = runtime(t);
-  const options = turn({ workflow: { action: { command: "to-pr", change: "LOCAL-1", directory: ".workflow/changes/LOCAL-1" }, skillDirectory: tmpdir() } });
+  const options = turn({ workflow: { action: { command: "prepare-pr", change: "LOCAL-1", directory: ".workflow/changes/LOCAL-1" }, skillDirectory: tmpdir() } });
   const entries = [], prompts = [];
   options.callbacks.entry = entry => entries.push(entry);
   options.callbacks.prompt = async prompt => { prompts.push(prompt); return { approve: true, answers: {} }; };
@@ -166,7 +166,7 @@ test("to-pr preflights native capabilities, binds permission responses and recor
   metadata.mock.mockImplementationOnce(async () => ({ tools: [{ name: "bash" }] }));
   await assert.rejects(runCopilot(options), /to-pr prerequisite unavailable: fresh-agent-dispatch/);
   metadata.mock.mockImplementationOnce(async () => ({ tools: [{ name: "task" }] }));
-  await assert.rejects(runCopilot(options), /to-pr prerequisite unavailable: pull-request-create/);
+  await assert.rejects(runCopilot({ ...options, workflow: { ...options.workflow, action: { ...options.workflow.action, command: "publish-pr" } } }), /to-pr prerequisite unavailable: pull-request-create/);
   peer.session.rpc.agent.list.mock.mockImplementationOnce(async () => ({ agents: [{ name: "wf-implementer" }, { name: "wf-reviewer", disableModelInvocation: true }] }));
   await assert.rejects(runCopilot(options), /to-pr prerequisite unavailable: fresh-agent-dispatch/);
   assert.equal(peer.session.sendAndWait.mock.callCount(), 0);

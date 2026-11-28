@@ -29,7 +29,7 @@ function discussionTools(turn: ProviderTurn, owns: (id: string) => boolean): Too
 async function permissionInScope(turn: ProviderTurn, request: PermissionRequest) {
   const workflow = turn.workflow;
   if (!workflow) return false;
-  if (workflow.action.command === "to-pr") return ["shell", "write", "read", "url"].includes(request.kind);
+  if (workflow.action.command !== "status") return ["shell", "write", "read"].includes(request.kind) || (workflow.action.command === "publish-pr" && request.kind === "url");
   if (request.kind === "write") {
     const paths = [request.fileName, request.resolvedPath, ...(request.fileEdits ?? []).flatMap(edit => [edit.before?.path, edit.after?.path])];
     if (!request.fileName) return false;
@@ -120,23 +120,25 @@ export async function runCopilot(turn: ProviderTurn): Promise<string> {
   let active = true;
   const owns = (id: string) => active && !signal.aborted && !!id && session?.sessionId === id;
   let denied = "";
-  const delivery = workflow?.action.command === "to-pr";
+  const preparation = workflow?.action.command === "prepare-pr";
+  const status = workflow?.action.command === "status";
   const canEdit = workflow?.action.directory.startsWith(".workflow/changes/") || workflow?.action.change === "all";
-  const available = delivery ? [...readTools, ...editTools, ...shellTools, "task", "list_agents", "read_agent"] : canEdit ? [...readTools, ...editTools] : readTools;
+  const available = status ? (canEdit ? [...readTools, ...editTools] : readTools) :
+    [...readTools, ...editTools, ...shellTools, ...(preparation ? ["task", "list_agents", "read_agent"] : [])];
   const options: SessionOptionsBase = {
     workingDirectory: cwd, enableConfigDiscovery: false,
     instructions: { skipCustomInstructions: !workflow },
-    systemMessage: { content: workflow ? "The authorized checkout root is " + JSON.stringify(repository) + ". Resolve repository-relative paths from this directory. " + (delivery
+    systemMessage: { content: workflow ? "The authorized checkout root is " + JSON.stringify(repository) + ". Resolve repository-relative paths from this directory. " + (preparation
       ? "Follow the supplied wf command. Dispatch each implementation or repair to a fresh wf-implementer and the independent review to a fresh wf-reviewer. Await each native task and record its actual result."
-      : "Follow the supplied wf status command. Read the workflow records and reconcile only an eligible active STATUS.md.") : boardInstructions },
+      : "Follow only the supplied board action and its approved scope.") : boardInstructions },
     tools: workflow ? { availableTools: available.map(name => "builtin:" + name) } : {
       definitions: discussionTools(turn, owns), availableTools: boardTools.map(tool => "custom:" + tool.name)
     },
-    agents: { includedBuiltinAgents: [], localDiscoveryOnly: true, definitions: delivery ? [
+    agents: { includedBuiltinAgents: [], localDiscoveryOnly: true, definitions: preparation ? [
       { name: "wf-implementer", description: "Implement or repair one approved wf phase.", prompt: "Work only on your assigned phase and its verification. Follow the approved plan and repository instructions.", tools: [...readTools, ...editTools, ...shellTools] },
       { name: "wf-reviewer", description: "Independently review an approved wf change.", prompt: "Review the aggregate change read-only. Report required and optional findings to the coordinator for recording.", tools: readTools }
     ] : [] },
-    hooks: workflow && !delivery ? { handlers: { onPreToolUse: async ({ toolName, toolArgs }) => {
+    hooks: workflow && status ? { handlers: { onPreToolUse: async ({ toolName, toolArgs }) => {
       if (!editTools.includes(toolName)) return;
       const { path } = object(toolArgs);
       if (typeof path !== "string" || !await canWriteStatus(repository, workflow.action, path)) {
@@ -149,7 +151,7 @@ export async function runCopilot(turn: ProviderTurn): Promise<string> {
       if (!caller || !owns(caller.sessionId)) return { kind: "reject" };
       if (!await permissionInScope(turn, request).catch(() => false)) {
         denied = workflow ? "GitHub Copilot's " + request.kind + " request is outside the approved workflow scope. See the run activity for the attempted operation."
-          : "GitHub Copilot requested a tool outside the four board discussion tools.";
+          : "GitHub Copilot requested a tool outside the board discussion tools.";
         return { kind: "reject" };
       }
       const elevated = "requestSandboxBypass" in request && request.requestSandboxBypass;
@@ -195,12 +197,16 @@ export async function runCopilot(turn: ProviderTurn): Promise<string> {
     if (!session.sessionId || (thread && session.sessionId !== thread)) throw new Error("GitHub Copilot returned an unexpected session. Start a new chat to continue.");
     if (session.permissionModeResult?.mode !== "manual") throw new Error("GitHub Copilot could not enable manual permissions for this board turn. Check your Copilot policy and retry.");
     if (workflow) session.on(activity(turn));
-    if (delivery) {
-      await providerCall(session.rpc.tools.initializeAndValidate(), "to-pr prerequisite unavailable: fresh-agent-dispatch");
-      const [{ tools }, { agents }] = await providerCall(Promise.all([session.rpc.tools.getCurrentMetadata(), session.rpc.agent.list()]), "to-pr prerequisite unavailable: fresh-agent-dispatch");
-      const roles = new Set(agents.filter(agent => !agent.disableModelInvocation).map(agent => agent.name));
-      if (!tools?.some(tool => tool.name === "task") || !roles.has("wf-implementer") || !roles.has("wf-reviewer")) throw new Error("to-pr prerequisite unavailable: fresh-agent-dispatch");
-      if (!tools.some(tool => tool.name === "bash" || tool.name === "powershell")) throw new Error("to-pr prerequisite unavailable: pull-request-create");
+    if (preparation || workflow?.action.command === "publish-pr") {
+      const missing = "to-pr prerequisite unavailable: " + (preparation ? "fresh-agent-dispatch" : "pull-request-create");
+      await providerCall(session.rpc.tools.initializeAndValidate(), missing);
+      const { tools } = await providerCall(session.rpc.tools.getCurrentMetadata(), missing);
+      if (preparation) {
+        const { agents } = await providerCall(session.rpc.agent.list(), missing);
+        const roles = new Set(agents.filter(agent => !agent.disableModelInvocation).map(agent => agent.name));
+        if (!tools?.some(tool => tool.name === "task") || !roles.has("wf-implementer") || !roles.has("wf-reviewer")) throw new Error(missing);
+      }
+      if (!tools?.some(tool => tool.name === "bash" || tool.name === "powershell")) throw new Error(preparation ? "GitHub Copilot needs a shell for local verification." : missing);
     }
     await callbacks.beforeTurn();
     callbacks.thread(session.sessionId);

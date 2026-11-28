@@ -11,7 +11,7 @@ import { plannedCheckout, workflowDocument } from "./provider-tools-project.mjs"
 
 async function plannedRepository(t) {
   const repo = await fixture(t);
-  const change = await plannedCheckout(repo, ["001-receipts", "002-fails", "003-unverified"]);
+  const change = await plannedCheckout(repo, ["001-receipts", "002-fails", "003-unverified", "004-resume", "005-unverified-publish"]);
   commitWorkflowFixture(repo);
   return { repo, change };
 }
@@ -38,12 +38,12 @@ test("searches repository-wide with the selected file first and enforces the rep
 test("resumes a ticket delivery only when the approved branch contains its original baseline", async t => {
   const { repo, change } = await plannedRepository(t);
   const files = new RepositoryFiles(await realpath(repo));
-  const prepare = () => prepareAction(files, "to-pr", "SHOP-8", "001", "Resume this delivery");
+  const prepare = () => prepareAction(files, "prepare-pr", "SHOP-8", "001", "Resume this delivery");
   const first = await prepare();
   const current = join(change, "3.in-progress", first.ticket);
   await rename(join(change, "2.todo", first.ticket), current);
   const journal = head => writeFile(join(current, "TO-PR.md"), [
-    "---", "spec_identity: " + first.specIdentity, "plan_identity: " + first.planIdentity,
+    "---", "state: phase-1", "spec_identity: " + first.specIdentity, "plan_identity: " + first.planIdentity,
     "baseline_branch: " + first.branch, "baseline_head: " + head, "---", "# Delivery"
   ].join("\n"));
   const git = args => execFileSync("git", ["-c", "user.name=Board Test", "-c", "user.email=board@example.test",
@@ -65,7 +65,7 @@ test("routes project actions through Codex, persists chats, binds approvals, and
   let server;
   t.after(() => server?.close());
   const { repo, change } = await plannedRepository(t);
-  const env = await peerEnvironment(t);
+  const env = await peerEnvironment(t, repo);
   const old = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   t.after(() => { for (const [key, value] of Object.entries(old)) value === undefined ? delete process.env[key] : process.env[key] = value; });
@@ -89,21 +89,23 @@ test("routes project actions through Codex, persists chats, binds approvals, and
   assert(view.entries.some(entry => entry.kind === "assistant"));
   assert(!JSON.stringify(view).includes("non-public test content"));
   const first = (await recorded())[0];
-  assert.deepEqual(first.tools, ["find_files", "read_file", "wf_status", "wf_to_pr"]);
+  assert.deepEqual(first.tools, ["find_files", "read_file", "wf_status", "wf_prepare_pr", "wf_publish_pr"]);
   assert.equal(first.config["mcp_servers.external.enabled"], false);
   view = await send("Propose the PR");
   assert.equal(view.proposal.ticket, "001-receipts");
-  assert.equal(view.proposal.command, "to-pr");
-  assert.equal(view.proposal.remote, "origin");
-  assert(view.proposal.plan.includes("PLAN.md"));
+  assert.equal(view.proposal.command, "prepare-pr");
+  assert.equal(view.proposal.remote, undefined);
+  assert(view.proposal.plan.includes("Implementation Plan"));
   assert.equal((await recorded()).filter(call => call.event === "execute").length, 0);
   await server.close(); server = await startServer(repo);
   assert.equal((await state()).proposal.id, view.proposal.id);
   const plan = join(change, "2.todo", "001-receipts", "PLAN.md");
+  const originalPlan = await readFile(plan, "utf8");
   await writeFile(plan, workflowDocument("# A revised plan"));
   assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 409);
   assert.equal((await recorded()).filter(call => call.event === "execute").length, 0);
   assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: false })).status, 202);
+  await writeFile(plan, originalPlan);
   view = await send("Status of this ticket");
   assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 202);
   const prompt = (await wait(item => item.prompt)).prompt;
@@ -115,20 +117,41 @@ test("routes project actions through Codex, persists chats, binds approvals, and
   const results = await Promise.all([post(url + "/decision", approval), post(url + "/decision", approval)]);
   assert.deepEqual(results.map(result => result.status).sort(), [202, 409]);
   view = await wait(item => !item.running);
+  assert(view.entries.some(entry => entry.title === "Ready for PR"));
+  assert.equal(view.proposal.command, "publish-pr");
+  assert.equal(view.proposal.remote, "origin");
+  assert.equal(view.proposal.targetBranch, "main");
+  assert.match(view.proposal.head, /^[a-f0-9]{40}$/);
+  assert.equal(view.proposal.commitRange, view.proposal.targetHead + ".." + view.proposal.head);
+  assert.equal((await recorded()).filter(call => call.event === "execute" && call.action.command === "publish-pr").length, 0);
+  execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repo });
+  assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 409);
+  execFileSync("git", ["update-ref", "refs/remotes/origin/main", view.proposal.targetHead], { cwd: repo });
+  assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 202);
+  view = await wait(item => !item.running);
   assert(view.entries.some(entry => entry.kind === "diff" && entry.text.includes("calendar")));
   assert(view.entries.some(entry => entry.title.startsWith("Agent · Command") && entry.text.includes("npm run verify")));
   assert(view.entries.some(entry => entry.title === "PR published" && entry.text.includes("https://example.test/pull/17")));
   const calls = await recorded();
   assert(calls.some(call => call.event === "thread/resume" && call.threadId === first.threadId));
-  const workflow = calls.filter(call => call.event === "execute" && call.action.command === "to-pr");
-  assert.equal(workflow.length, 1);
-  assert(workflow[0].authorizedPublication);
-  assert.equal(workflow[0].skill, "wf");
+  const workflow = calls.filter(call => call.event === "execute" && call.action.command.endsWith("-pr"));
+  assert.deepEqual(workflow.map(call => call.action.command), ["prepare-pr", "publish-pr"]);
+  assert(workflow.every(call => call.skill === "wf"));
+  const isolated = calls.find(call => call.config?.["sandbox_workspace_write.network_access"] === false);
+  assert.equal(isolated.config["mcp_servers.external.enabled"], false);
+  assert.deepEqual(isolated.config["sandbox_workspace_write.writable_roots"], [join(await realpath(repo), ".git")]);
   view = await send("Propose failure");
   assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 202);
   view = await wait(item => !item.running);
   assert(view.entries.some(entry => entry.title === "Workflow stopped" && entry.text.includes("checks failed")));
   view = await send("Propose unverified delivery");
+  assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 202);
+  view = await wait(item => !item.running);
+  assert(view.entries.some(entry => entry.title === "Workflow stopped" && entry.text.includes("did not record verified work")));
+  view = await send("Propose undelivered PR");
+  assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 202);
+  view = await wait(item => !item.running);
+  assert.equal(view.proposal.command, "publish-pr");
   assert.equal((await post(url + "/decision", { id: view.proposal.id, approve: true })).status, 202);
   view = await wait(item => !item.running);
   assert(view.entries.some(entry => entry.title === "Workflow stopped" && entry.text.includes("delivery is unconfirmed")));

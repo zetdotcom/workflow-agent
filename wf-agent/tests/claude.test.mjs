@@ -57,7 +57,7 @@ test("Claude discussions expose only the board MCP tools and resume the exact co
     assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
     assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]).permissions.deny, ["Read(//**)"]);
     assert.deepEqual(JSON.parse(args[args.indexOf("--mcp-config") + 1]), { mcpServers: { wfboard: { name: "wfboard", type: "sdk" } } });
-    assert.deepEqual(args.filter(value => value.startsWith("mcp__")), ["find_files", "read_file", "wf_status", "wf_to_pr"].map(name => "mcp__wfboard__" + name));
+    assert.deepEqual(args.filter(value => value.startsWith("mcp__")), ["find_files", "read_file", "wf_status", "wf_prepare_pr", "wf_publish_pr"].map(name => "mcp__wfboard__" + name));
     assert.equal(args[args.indexOf(index ? "--resume" : "--session-id") + 1], id);
     assert(!args.includes("--continue"));
   }
@@ -165,9 +165,9 @@ test("Claude runs a fresh approved workflow in the checkout and scopes every sta
 test("Claude delivery forwards per-operation native approvals, including fresh agents and user questions", async t => {
   const calls = peer(t);
   const { options, run } = await turn(t);
-  const workflow = { action: { command: "to-pr" }, skillDirectory: await fixture(t) };
+  const workflow = { action: { command: "prepare-pr" }, skillDirectory: await fixture(t) };
   await assert.rejects(run("missing native Agent", { workflow }), { message: "to-pr prerequisite unavailable: fresh-agent-dispatch" });
-  await assert.rejects(run("missing native shell", { workflow }), { message: "to-pr prerequisite unavailable: pull-request-create" });
+  await assert.rejects(run("missing native shell", { workflow: { ...workflow, action: { command: "publish-pr" } } }), { message: "to-pr prerequisite unavailable: pull-request-create" });
   const request = (name, args) => run("Fixture permission " + JSON.stringify({ name, args }), { workflow }).then(JSON.parse);
   const agent = { subagent_type: "general-purpose", prompt: "Independently inspect the change.", description: "Independent review" };
   options.callbacks.prompt = async prompt => {
@@ -192,7 +192,7 @@ test("Claude delivery forwards per-operation native approvals, including fresh a
 test("Claude redacts quoted credentials in permission previews before forwarding approved input", async t => {
   peer(t);
   const { options, run } = await turn(t);
-  const workflow = { action: { command: "to-pr" }, skillDirectory: await fixture(t) };
+  const workflow = { action: { command: "prepare-pr" }, skillDirectory: await fixture(t) };
   const input = { command: 'TEST_PASSWORD="synthetic credential words" node --version', description: "Inspect the Node version" };
   options.callbacks.prompt = async prompt => {
     assert.deepEqual(JSON.parse(prompt.detail), {

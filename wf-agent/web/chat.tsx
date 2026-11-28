@@ -68,9 +68,9 @@ function Permission({ prompt, disabled, respond }: { prompt: HostPrompt; disable
 
 type Props = {
   host: HTMLElement | null; revision: number; selectedPath: string; selection?: BoardSelection;
-  projectProvider: ChatProvider | null; openSettings: () => void; refreshSettings: () => Promise<void>;
+  actionChat?: string; projectProvider: ChatProvider | null; openSettings: () => void; refreshSettings: () => Promise<void>;
 };
-export function ChatDock({ host, revision, selectedPath, selection, projectProvider, openSettings, refreshSettings }: Props) {
+export function ChatDock({ host, revision, selectedPath, selection, actionChat, projectProvider, openSettings, refreshSettings }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [chats, setChats] = useState<ChatSummary[]>();
   const [id, setId] = useState<string>();
@@ -95,6 +95,14 @@ export function ChatDock({ host, revision, selectedPath, selection, projectProvi
   const provider = id ? savedProvider : (hasDraft && draftProvider ? draftProvider : projectProvider);
   const providerName = provider ? chatProviders[provider] : "";
   const canCompose = Boolean(projectProvider && provider === projectProvider && id !== undefined && (!id || current));
+
+  useEffect(() => {
+    if (!actionChat) return;
+    setId(actionChat);
+    setExpanded(true);
+    setText(""); setFiles([]); setMention(undefined); setError("");
+    follow.current = true;
+  }, [actionChat]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -214,18 +222,29 @@ export function ChatDock({ host, revision, selectedPath, selection, projectProvi
       }}>
         {current && <Transcript key={current.id} entries={current.entries} />}
         {current?.running && <p className="chat-working">{providerName} is working…</p>}
-        {proposal && <div className="chat-approval"><strong>Authorize workflow</strong>
+        {proposal && <div className="chat-approval"><strong>{proposal.command === "specify" ? "Confirm specification draft" :
+          proposal.command === "publish-pr" ? "Approve PR creation" : "Authorize workflow"}</strong>
           <code>{["wf", proposal.command, proposal.change, proposal.ticket].filter(Boolean).join(" ")}</code>
           <small>Runs with {providerName}</small>
           <p>{proposal.reason}</p><small>{proposal.stage} · {proposal.directory}</small>
-          {proposal.branch && <small>Branch {proposal.branch} · {proposal.head?.slice(0, 9)}</small>}
-          {proposal.remote && <small>Publish to {proposal.remote} · {proposal.destinations?.join(", ")}</small>}
-          {proposal.spec && <details><summary>Specification</summary><RichText text={proposal.spec} /></details>}
+          {proposal.branch && <small>Source branch {proposal.branch}</small>}
+          {proposal.command === "publish-pr" && <>
+            {proposal.deliveryKind === "draft" && <small>Draft PR · human verification required</small>}
+            <small>Reviewed commit <code>{proposal.head}</code></small>
+            <small>Target branch {proposal.targetBranch}</small>
+            <small>Commit range <code>{proposal.commitRange}</code></small>
+          </>}
+          {proposal.command === "publish-pr" && <small>Publish to {proposal.remote} · {proposal.destinations?.join(", ")}</small>}
+          {proposal.command === "specify" && proposal.spec && <RichText text={proposal.spec} />}
+          {proposal.command !== "specify" && proposal.spec && <details><summary>Specification</summary><RichText text={proposal.spec} /></details>}
           {proposal.plan && <details><summary>Implementation plan</summary><RichText text={proposal.plan} /></details>}
-          <p>{proposal.command === "to-pr" ? "Includes implementation, verification, review, and PR publication when checks pass." : "Includes repairing the change’s status file if it is out of date."}</p>
+          {proposal.command === "prepare-pr" && <p>Preparation ends at the reviewed commit. Create PR is a separate action.</p>}
+          {proposal.command === "status" && <p>Includes repairing the change’s status file if it is out of date.</p>}
+          {proposal.command === "plan" && <p>{proposal.stage === "Draft" ? "Successful planning moves the ticket to To Do." : "Update the plan and brief for the confirmed specification."}</p>}
           <div className="chat-actions"><button type="button" disabled={busy || current?.running} onClick={() => command("decision", { id: proposal.id, approve: false })}>Decline</button>
-            <button type="button" className="primary" disabled={busy || current?.running || !canCompose}
-              onClick={() => command("decision", { id: proposal.id, approve: true, expectedProvider: projectProvider })}>Authorize and run</button></div>
+            <button type="button" className="primary" disabled={busy || current?.running || !canCompose} onClick={() => command("decision", { id: proposal.id, approve: true, expectedProvider: projectProvider })}>
+              {proposal.command === "specify" ? "Confirm specification" : proposal.command === "publish-pr" ? "Approve and create PR" : "Authorize and run"}
+            </button></div>
         </div>}
         {current?.prompt && <Permission key={current.prompt.id} prompt={current.prompt} disabled={busy}
           respond={(approve, answers) => command("permission", { id: current.prompt!.id, approve, answers })} />}

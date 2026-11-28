@@ -79,7 +79,7 @@ export async function startServer(repository: string) {
     if (url.origin !== origin) { response.writeHead(403).end(); return; }
     const path = url.pathname;
     const chatRoute = /^\/api\/chats\/([a-f0-9-]{36})(?:\/(messages|decision|permission|stop))?$/.exec(path);
-    const writable = path === "/api/chats" || path === "/api/settings" || Boolean(chatRoute?.[2]);
+    const writable = path === "/api/chats" || path === "/api/settings" || path === "/api/ticket-comments" || Boolean(chatRoute?.[2]);
     const write = request.method === "POST" && writable;
     if (request.method !== "GET" && !write) {
       response.writeHead(405, { Allow: "GET" }).end();
@@ -105,8 +105,9 @@ export async function startServer(repository: string) {
         } else if (path === "/api/chats") {
           if (Object.hasOwn(body, "provider")) throw new ChatError(400, "Choose the project provider in Settings.");
           const expected = body.expectedProvider === undefined ? undefined : chatProvider(body.expectedProvider);
-          json({ id: chats.store.create(expected) }, 201);
-        } else if (chatRoute) {
+          json({ id: await chats.create(body, expected) }, 201);
+        } else if (path === "/api/ticket-comments") json(await chats.comments(body, true), 201);
+        else if (chatRoute) {
           const [, id, operation] = chatRoute;
           if (operation === "messages") await chats.send(id, body);
           if (operation === "decision") await chats.decide(id, body);
@@ -118,6 +119,16 @@ export async function startServer(repository: string) {
         json({ provider: chats.store.provider() });
       } else if (path === "/api/chats") {
         json(chats.store.list());
+      } else if (path === "/api/ticket-comments") {
+        json(await chats.comments(Object.fromEntries(url.searchParams), false));
+      } else if (path === "/api/plan-explanation") {
+        const report = await chats.explanation(url.searchParams);
+        if (typeof report !== "string") json(report);
+        else {
+          response.writeHead(200, { "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "Content-Disposition": (url.searchParams.has("download") ? "attachment" : "inline") + '; filename="plan-explanation.html"' }).end(report);
+        }
       } else if (chatRoute && !chatRoute[2]) {
         json(chats.store.view(chatRoute[1]));
       } else if (path === "/api/files") {

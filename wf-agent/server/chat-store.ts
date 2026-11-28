@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chatProvider, ChatError, displayText, type ChatEntry, type ChatProvider, type ChatSummary, type ChatView, type HostPrompt, type WorkflowAction } from "./chat-model.js";
 import type { ProjectState } from "./project-state.js";
+import type { TicketComment } from "./model.js";
+import type { Explanation } from "./explanation.js";
 
 interface ChatState extends ChatSummary {
   thread?: string;
@@ -43,6 +45,9 @@ export class ChatStore {
       db.exec(`BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated INTEGER NOT NULL, state TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS entries (chat TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(chat, id));
+        CREATE TABLE IF NOT EXISTS ticket_comments (change_id TEXT NOT NULL, ticket_id TEXT NOT NULL, document TEXT NOT NULL, value TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ticket_comments_scope ON ticket_comments (change_id, ticket_id, document);
+        CREATE TABLE IF NOT EXISTS ticket_explanations (change_id TEXT NOT NULL, ticket_id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(change_id, ticket_id));
         CREATE TABLE IF NOT EXISTS project.settings (id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL);`);
       if (db.prepare("PRAGMA main.user_version").get()?.user_version === 0) {
         db.exec(`UPDATE chats SET state = json_set(state, '$.provider', 'codex') WHERE json_type(state, '$.provider') IS NULL;
@@ -57,6 +62,27 @@ export class ChatStore {
   list(): ChatSummary[] {
     return this.database().prepare("SELECT id,title,updated,json_extract(state,'$.provider') AS provider FROM chats ORDER BY updated DESC,rowid DESC").all()
       .map(row => ({ id: String(row.id), title: String(row.title), updated: Number(row.updated), provider: chatProvider(row.provider) }));
+  }
+
+  comments(change: string, ticket: string, document: string): TicketComment[] {
+    return this.database().prepare("SELECT value FROM ticket_comments WHERE change_id=? AND ticket_id=? AND document=? ORDER BY rowid")
+      .all(change, ticket, document).map(row => JSON.parse(String(row.value)));
+  }
+
+  addComment(change: string, ticket: string, document: string, comment: Omit<TicketComment, "id">) {
+    const saved: TicketComment = { ...comment, id: randomUUID(), text: displayText(comment.text) };
+    this.database().prepare("INSERT INTO ticket_comments VALUES(?,?,?,?)").run(change, ticket, document, JSON.stringify(saved));
+    return saved;
+  }
+
+  explanation(change: string, ticket: string): Explanation | undefined {
+    const row = this.database().prepare("SELECT value FROM ticket_explanations WHERE change_id=? AND ticket_id=?").get(change, ticket);
+    return row ? JSON.parse(String(row.value)) : undefined;
+  }
+
+  saveExplanation(change: string, ticket: string, report: Explanation) {
+    this.database().prepare("INSERT INTO ticket_explanations VALUES(?,?,?) ON CONFLICT(change_id,ticket_id) DO UPDATE SET value=excluded.value")
+      .run(change, ticket, JSON.stringify(report));
   }
 
   private transaction<T>(operation: (db: DatabaseSync) => T): T {

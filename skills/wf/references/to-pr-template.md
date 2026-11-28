@@ -23,14 +23,15 @@ push_result: none
 ## State Contract
 
 The execution states are `preflight`, `phase-N`, `final-verification`, `review`,
-`review-repair`, `delivery`, `blocked`, and `delivered-to-review`.
+`review-repair`, `ready-for-pr`, `delivery`, `blocked`, and `delivered-to-review`.
+The completion workflow can record `completed-locally` or `reopened`.
 
 Legal forward transitions are:
 
 ```text
 preflight -> phase-1 -> ... -> final-verification -> review
 review -> review-repair -> final-verification
-review -> delivery -> delivered-to-review
+review -> ready-for-pr -> delivery -> delivered-to-review
 ```
 
 `blocked` is reachable from every active state. A resumed run uses the last
@@ -51,6 +52,9 @@ committed phase or creates a duplicate pull request.
 - Ticket-owned metadata exceptions: `<path-set>`
 
 ## Review And Delivery
+
+Record `reviewed_head` as a full Git commit in frontmatter on entering
+`ready-for-pr`. Preserve that commit identity through publication and resume.
 
 - Required findings: `<count>`
 - Optional findings: `<count>`

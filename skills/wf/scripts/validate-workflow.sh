@@ -95,7 +95,7 @@ validate_to_pr() {
   local status="$2"
   local line state="" spec_identity="" plan_identity="" baseline_head="" baseline_branch=""
   local baseline_paths_fingerprint="" active_phase="" completed_phases="" phase_attempts=""
-  local review_cycle="" delivery_kind="" runtime_limitation_recorded="" pr_url="" completion_recorded="" push_result="" line_number=0
+  local review_cycle="" delivery_kind="" runtime_limitation_recorded="" pr_url="" completion_recorded="" push_result="" reviewed_head="" line_number=0
 
   validate_document "$file" yes
   [[ -f "$file" ]] || return
@@ -116,6 +116,7 @@ validate_to_pr() {
       completed_phases:\ *) completed_phases="${line#completed_phases: }" ;;
       phase_attempts:\ *) phase_attempts="${line#phase_attempts: }" ;;
       review_cycle:\ *) review_cycle="${line#review_cycle: }" ;;
+      reviewed_head:\ *) reviewed_head="${line#reviewed_head: }" ;;
       delivery_kind:\ *) delivery_kind="${line#delivery_kind: }" ;;
       runtime_limitation_recorded:\ *) runtime_limitation_recorded="${line#runtime_limitation_recorded: }" ;;
       pr_url:\ *) pr_url="${line#pr_url: }" ;;
@@ -125,7 +126,7 @@ validate_to_pr() {
   done < "$file"
 
   case "$state" in
-    preflight|phase-[1-9]|phase-[1-9][0-9]*|final-verification|review|review-repair|delivery|blocked|delivered-to-review) ;;
+    preflight|phase-[1-9]|phase-[1-9][0-9]*|final-verification|review|review-repair|ready-for-pr|delivery|blocked|delivered-to-review|completed-locally|reopened) ;;
     *) error "invalid TO-PR state: ${file#"$root"/}" ;;
   esac
 
@@ -183,6 +184,25 @@ validate_to_pr() {
       [[ "$delivery_kind" == "none" && "$push_result" == "none" && "$completion_recorded" == "no" ]] ||
         error "$state TO-PR state cannot contain delivery metadata: ${file#"$root"/}"
       ;;
+    ready-for-pr)
+      [[ "$status" == "3.in-progress" ]] || error "ready-for-pr requires 3.in-progress ticket: ${file#"$root"/}"
+      [[ "$reviewed_head" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] ||
+        error "ready-for-pr requires a full reviewed_head commit: ${file#"$root"/}"
+      [[ "$active_phase" == "0" && "$completed_phases" -gt "0" ]] ||
+        error "ready-for-pr requires completed phases and no active phase: ${file#"$root"/}"
+      [[ "$delivery_kind" != "none" && "$push_result" == "none" && "$completion_recorded" == "no" ]] ||
+        error "ready-for-pr requires reviewed preparation before publication: ${file#"$root"/}"
+      ;;
+    completed-locally)
+      [[ "$status" == "4.done" && "$completion_recorded" == "yes" ]] ||
+        error "completed-locally requires recorded completion in 4.done: ${file#"$root"/}"
+      [[ "$delivery_kind" == "none" && "$push_result" == "none" && -z "$pr_url" ]] ||
+        error "completed-locally cannot contain active publication metadata: ${file#"$root"/}"
+      ;;
+    reopened)
+      [[ "$status" == "3.in-progress" && "$completion_recorded" == "no" ]] ||
+        error "reopened requires an active 3.in-progress ticket: ${file#"$root"/}"
+      ;;
     delivery)
       [[ "$active_phase" == "0" && "$completed_phases" -gt "0" ]] ||
         error "delivery TO-PR state requires completed phases and no active phase: ${file#"$root"/}"
@@ -218,7 +238,7 @@ validate_to_pr() {
     grep -q '^##\? Blocker' "$file" ||
       error "blocked TO-PR state requires a blocker section: ${file#"$root"/}"
   elif [[ -n "$pr_url" ]]; then
-    [[ "$state" == "delivery" || "$state" == "blocked" ]] ||
+    [[ "$state" == "delivery" || "$state" == "blocked" || "$state" == "reopened" ]] ||
       error "TO-PR pr_url is only valid during delivery or after delivery: ${file#"$root"/}"
   fi
 }
